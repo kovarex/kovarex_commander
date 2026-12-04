@@ -1,0 +1,7 @@
+// How kovarex commander is built (https://github.com/kovarex/kpp/blob/master/docs/build.md, "build.kpp").
+// src/core is the file manager's model, independent of any UI; src/console is the first, text-only view.
+// `kpp --test` runs the tests in tests/.
+void build(Project& project)
+{
+  project.executable("kovarex-commander", {"src", "tests"});
+}

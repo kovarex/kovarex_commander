@@ -1,0 +1,26 @@
+// How sizes and times are written in a panel.
+namespace Format
+{
+  // Bytes as Total Commander's default shows them: the exact count with thousands separators.
+  std::String size(u64 bytes)
+  {
+    std::String digits = std::toString(bytes);
+    std::String out;
+    for (usize i = 0; i < digits.size(); ++i)
+    {
+      if (i != 0 && (digits.size() - i) % 3 == 0)
+        out << ",";
+      out << digits[i];
+    }
+    return out;
+  }
+
+  // "2026-12-04 21:05" in UTC: kpp's stdlib has no time zones yet (docs/stdlib/time.md), so local time
+  // comes with the platform layer.
+  std::String time(std::filesystem::file_time_type modified)
+  {
+    std::CivilTime civil = std::toCivilTime(std::FileClock::to_sys(modified));
+    return std::toString(civil.year, "-", std::zeroPadded(civil.month, 2), "-", std::zeroPadded(civil.day, 2), " ",
+                         std::zeroPadded(civil.hour, 2), ":", std::zeroPadded(civil.minute, 2));
+  }
+}

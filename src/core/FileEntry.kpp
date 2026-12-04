@@ -1,0 +1,23 @@
+// One line of a panel: a file, a directory, or the ".." entry that leads to the parent directory.
+struct FileEntry
+{
+  bool isParentLink() const { return this.name == ".."; }
+
+  // The part after the last '.', without it; none for a directory or a name starting with its only '.'.
+  std::StringView extension() const
+  {
+    if (this.isDirectory)
+      return std::StringView();
+    usize dot = this.name.rfind('.');
+    if (dot == std::String::npos || dot == 0)
+      return std::StringView();
+    return std::StringView(this.name).substr(dot + 1);
+  }
+
+  std::String name;
+  bool isDirectory = false;
+  bool isSymlink = false;
+  u64 size = 0;
+  std::filesystem::file_time_type modified;
+  bool selected = false;
+};

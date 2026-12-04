@@ -1,0 +1,18 @@
+// The whole file manager: two panels and which of them has the focus (Tab switches it).
+class Commander
+{
+public:
+  Commander(std::filesystem::path left, std::filesystem::path right) : left(left), right(right) {}
+
+  Panel& panel(Side side) { return side == Side::Left ? this.left : this.right; }
+  const Panel& panel(Side side) const { return side == Side::Left ? this.left : this.right; }
+  Panel& activePanel() { return this.panel(this.active); }
+  Panel& otherPanel() { return this.panel(this.active.other()); }
+  Side activeSide() const { return this.active; }
+  void switchPanel() { this.active = this.active.other(); }
+
+private:
+  Panel left;
+  Panel right;
+  Side active = Side::Left;
+};

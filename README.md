@@ -10,4 +10,24 @@ A Total Commander style dual-pane file manager, written in [kpp](https://github.
 
 ## Status
 
-Early planning. No application code yet.
+The first step: the file manager's model and a text view of it.
+
+- `src/core/`: the model, independent of any UI. `Panel` lists a directory (`..`, then directories, then
+  files), sorts it by name, extension, size or time (choosing the same column again reverses it), moves a
+  cursor, enters directories and goes back up with the cursor on the directory it came from, and keeps a
+  selection. `Commander` holds the two panels and which one is active.
+- `src/console/`: `ConsoleView` prints both panels side by side in Total Commander's columns.
+- `tests/`: the model's tests, on directory trees made under the temporary directory.
+
+The interactive UI is not chosen yet (see the pull request that added this).
+
+## Building
+
+Install [kpp](https://github.com/kovarex/kpp/releases) (on Linux it needs clang 19 or later and lld:
+`KPP_CLANG=/usr/bin/clang-19` when clang 19 is not the clang on the PATH). In this directory:
+
+```
+kpp                                     # build (debug)
+kpp kovarex-commander --run [LEFT] [RIGHT]  # show two directories side by side
+kpp --test                              # run the tests
+```

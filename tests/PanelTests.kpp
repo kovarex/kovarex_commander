@@ -1,0 +1,150 @@
+// The panel's model on a directory tree made for each test under the system's temporary directory, named
+// by the clock: the runner's worker processes run tests at the same time.
+test class TemporaryTree
+{
+public:
+  TemporaryTree()
+  {
+    i64 ticks = std::SteadyClock::now().time_since_epoch().count();
+    this.root = std::filesystem::temp_directory_path() / std::toString("kovarex-commander-test-", ticks, "-", This::counter++);
+    std::filesystem::remove_all(this.root);
+    std::filesystem::create_directories(this.root / "Beta");
+    std::filesystem::create_directories(this.root / "alpha");
+    This::write(this.root / "zeta.txt", "1234567");
+    This::write(this.root / "Apple.md", "12");
+    This::write(this.root / "banana.c", "1234");
+    This::write(this.root / "alpha" / "inner.txt", "x");
+  }
+
+  ~TemporaryTree() { std::filesystem::remove_all(this.root); }
+
+  static std::Vector<std::String> names(const Panel& panel)
+  {
+    std::Vector<std::String> result;
+    for (const FileEntry& entry : panel.getEntries())
+      result.push_back(entry.name);
+    return result;
+  }
+
+  static void write(const std::filesystem::path& file, std::StringView content)
+  {
+    std::OutFileStream out(file.string());
+    out << content;
+    require(!out.fail(), "cannot write ", file.string());
+  }
+
+  static i32 counter = 0;
+  std::filesystem::path root;
+};
+
+suite PanelListing
+{
+  test SortsByNameDirectoriesFirst : TemporaryTree
+  {
+    Panel panel(this.root);
+    require(panel.error().empty(), panel.error());
+    check(This::names(panel) == std::Vector<std::String>{"..", "alpha", "Beta", "Apple.md", "banana.c", "zeta.txt"});
+    check(panel.getCursor() == 0);
+  }
+
+  test SortsBySizeAndReverses : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.sortBy(SortMode::Size);
+    check(This::names(panel) == std::Vector<std::String>{"..", "alpha", "Beta", "Apple.md", "banana.c", "zeta.txt"});
+    panel.sortBy(SortMode::Size);
+    check(panel.isDescending());
+    check(This::names(panel) == std::Vector<std::String>{"..", "Beta", "alpha", "zeta.txt", "banana.c", "Apple.md"});
+  }
+
+  test SortsByExtension : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.sortBy(SortMode::Extension);
+    check(This::names(panel) == std::Vector<std::String>{"..", "alpha", "Beta", "banana.c", "Apple.md", "zeta.txt"});
+  }
+
+  test MissingDirectoryKeepsListing : TemporaryTree
+  {
+    Panel panel(this.root);
+    check(!panel.load(this.root / "missing"));
+    check(!panel.error().empty());
+    check(panel.getDirectory() == this.root);
+    check(panel.getEntries().size() == 6);
+  }
+}
+
+suite PanelNavigation
+{
+  test EnterAndGoUpKeepsCursor : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.moveCursorTo("alpha");
+    require(panel.enter());
+    check(panel.getDirectory() == this.root / "alpha");
+    check(This::names(panel) == std::Vector<std::String>{"..", "inner.txt"});
+    require(panel.enter());   // the cursor is on ".."
+    check(panel.getDirectory() == this.root);
+    check(panel.current()->name == "alpha");
+  }
+
+  test EnterOnFileDoesNothing : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.moveCursorTo("zeta.txt");
+    check(!panel.enter());
+    check(panel.getDirectory() == this.root);
+  }
+
+  test CursorStaysInRange : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.moveCursor(-5);
+    check(panel.getCursor() == 0);
+    panel.moveCursor(100);
+    check(panel.getCursor() == 5);
+  }
+
+  test SelectionSkipsParentLink : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.toggleSelection();   // ".." is not selected, the cursor moves on
+    panel.toggleSelection();
+    panel.moveCursorTo("zeta.txt");
+    panel.toggleSelection();
+    std::Vector<const FileEntry*> selected = panel.selection();
+    require(selected.size() == 2);
+    check(selected[0]->name == "alpha");
+    check(selected[1]->name == "zeta.txt");
+  }
+}
+
+suite Formatting
+{
+  test SizeHasThousandsSeparators
+  {
+    check(Format::size(0) == "0");
+    check(Format::size(999) == "999");
+    check(Format::size(1000) == "1,000");
+    check(Format::size(1234567) == "1,234,567");
+  }
+
+  test ExtensionOfNames
+  {
+    FileEntry entry;
+    entry.name = "archive.tar.gz";
+    check(entry.extension() == "gz");
+    entry.name = ".profile";
+    check(entry.extension() == "");
+    entry.name = "README";
+    check(entry.extension() == "");
+  }
+
+  test CommanderSwitchesPanels
+  {
+    Commander commander(std::filesystem::temp_directory_path(), std::filesystem::temp_directory_path());
+    check(commander.activeSide() == Side::Left);
+    commander.switchPanel();
+    check(commander.activeSide() == Side::Right);
+  }
+}
