@@ -93,9 +93,7 @@ public:
   // The rows that fit the list, from the height of a row GTK has laid out (24 pixels before the first one).
   usize pageRows()
   {
-    i32 rowHeight = this.sampleCell ? gtk_widget_get_height(gtk_widget_get_parent(this.sampleCell)) : 0;
-    if (rowHeight <= 0)
-      rowHeight = 24;
+    i32 rowHeight = this.rowHeight > 0 ? this.rowHeight : 24;
     return usize(std::max(gtk_widget_get_height(this.view) / rowHeight - 1, 1));
   }
 
@@ -107,8 +105,6 @@ public:
     if (column == SortMode::Name)
       gtk_label_set_ellipsize((GtkLabel*)label, PANGO_ELLIPSIZE_END);
     gtk_column_view_cell_set_child(cell, label);
-    if (!this.sampleCell)
-      this.sampleCell = label;
   }
 
   void setupIconCell(GtkColumnViewCell* cell)
@@ -125,6 +121,11 @@ public:
     if (!entry)
       return;
     GtkWidget* label = gtk_column_view_cell_get_child(cell);
+    // The row's height as GTK last laid it out, kept as a number: GTK recycles and frees cell widgets as the
+    // list scrolls, so a pointer to one kept for later dangles (a crash on PageDown, 0.1.18).
+    if (GtkWidget* row = gtk_widget_get_parent(label))
+      if (i32 height = gtk_widget_get_height(row); height > 0)
+        this.rowHeight = height;
     std::String text;
     switch (column)
     {
@@ -261,7 +262,7 @@ private:
   GtkSingleSelection* selection = nullptr;
   std::Vector<GtkColumnViewColumn*> columns; // by SortMode: Name, Extension, Size, Time
   std::Deque<GtkColumnBinding> bindings;     // a Deque: the factories keep pointers to its elements
-  GtkWidget* sampleCell = nullptr;
+  i32 rowHeight = 0; // a row's height in pixels, measured when a cell is bound; 0 before any is laid out
   bool active = false;
   std::filesystem::path watched;
   GFileMonitor* monitor = nullptr;

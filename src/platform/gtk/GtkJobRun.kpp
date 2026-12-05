@@ -24,7 +24,10 @@ public:
     {
       this.thread.join();
       if (this.dialog)
+      {
+        g_object_remove_weak_pointer((GObject*)this.dialog, (gpointer*)&this.dialog);
         gtk_window_destroy((GtkWindow*)this.dialog);
+      }
       this.finished();
       delete &this;
       return false;
@@ -70,6 +73,8 @@ private:
     gtk_box_append((GtkBox*)box, this.bar);
     gtk_box_append((GtkBox*)box, cancel);
     gtk_window_set_child((GtkWindow*)this.dialog, box);
+    // The window may go before the job ends (the main window closed): then the pointer is null, never stale.
+    g_object_add_weak_pointer((GObject*)this.dialog, (gpointer*)&this.dialog);
     gtk_window_present((GtkWindow*)this.dialog);
   }
 
