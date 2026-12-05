@@ -10,7 +10,7 @@
 # run publishes nothing, and a version already released is never replaced. Pull requests and runs by
 # hand keep the packages as the run's artifacts (14 days).
 # The Linux build is made on Ubuntu 24.04 and needs glibc 2.39 or later (Ubuntu 24.04, Debian 13,
-# Fedora 40, Arch).
+# Fedora 40, Arch) and GTK 4.14 or later (libgtk-4-1, Arch's gtk4).
 name: ci
 
 on:
@@ -66,6 +66,18 @@ jobs:
 
       - uses: ./.github/actions/install-kpp
 
+      # Linux's window is GTK 4: its development files (Ubuntu 24.04 has 4.14; build.kpp names the
+      # include directories).
+      - name: GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 600 sudo apt-get install -y -q -o Acquire::Retries=3 libgtk-4-dev; then break; fi
+            [ "$attempt" -lt 3 ] || { echo "::error::apt-get failed 3 times"; exit 1; }
+            sleep 20
+            sudo apt-get update -q || true
+          done
+
       - name: Tests
         shell: bash
         run: kpp --test
@@ -74,14 +86,15 @@ jobs:
         shell: bash
         run: kpp release
 
-      # The program runs from its package and shows the checkout's directory.
+      # The program runs from its package and shows the checkout's directory as text (--console: no
+      # window on a runner).
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           name="kovarex-commander-$VERSION-linux-x86_64"
           mkdir -p "dist/$name"
           cp build/release/kovarex-commander README.md "dist/$name/"
-          "dist/$name/kovarex-commander" . | tee run.txt
+          "dist/$name/kovarex-commander" --console . | tee run.txt
           grep -q README run.txt
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/$name"
@@ -95,7 +108,7 @@ jobs:
           $stage = "dist\$name"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item build\release\kovarex-commander.exe, README.md $stage
-          $out = & "$stage\kovarex-commander.exe" . | Out-String
+          $out = & "$stage\kovarex-commander.exe" --console . | Out-String
           $out
           if ($LASTEXITCODE -ne 0) { throw "kovarex-commander.exe exited with $LASTEXITCODE" }
           if ($out -notmatch 'README') { throw 'the program did not list README' }
