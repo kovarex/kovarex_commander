@@ -130,9 +130,46 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # The Arch Linux package and its pacman repository (packaging/arch), from the linux job's package,
+  # in an archlinux:base-devel container: on every run, so a pull request checks it too.
+  pacman:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-linux
+          path: linux
+
+      - name: Package and repository
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # pkgver has no '-' or '+': a pull request's 0.1.3-pr4 is 0.1.3.
+          pkgver="${VERSION%%[-+]*}"
+          tar -xzf linux/kovarex-commander-$VERSION-linux-x86_64.tar.gz -C linux
+          dir="linux/kovarex-commander-$VERSION-linux-x86_64"
+          packaging/arch/build-repo.sh "$pkgver" "$dir/kovarex-commander" "$dir/README.md" pacman
+          # The repository installs it: pacman with no other repository than this one.
+          sed -i '/^\[core\]/,$d' /etc/pacman.conf
+          printf '\n[kovarex-commander]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$PWD/pacman" >> /etc/pacman.conf
+          pacman -Sy --noconfirm kovarex-commander
+          kovarex-commander /usr/share/doc | grep -q kovarex-commander
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacman
+          path: pacman/*
+          retention-days: 14
+          if-no-files-found: error
+
   # Only after every build job is green, and only for a push to main.
   publish:
-    needs: build
+    needs: [build, pacman]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -144,6 +181,11 @@ jobs:
           pattern: packages-*
           path: dist
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pacman
+          path: pacman
 
       # A tag v<version> that exists already is never moved: on this commit (a re-run) there is nothing
       # to do; on another commit main's first-parent history went back, which is an error to fix.
@@ -161,3 +203,23 @@ jobs:
           fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "kovarex commander $VERSION" --generate-notes --latest
+
+      # The pacman repository is the release "pacman" (README.md, "Arch Linux"): its assets are the
+      # database and the newest package. The package goes up first and the old ones go last, so a
+      # reader never finds a database that names a package not there.
+      - name: pacman repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view pacman --repo "$repo" >/dev/null 2>&1; then
+            gh release create pacman --repo "$repo" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "pacman repository" \
+              --notes "The Arch Linux (pacman) repository: pacman -Syu updates kovarex commander. See the README's \"Arch Linux\" section. Updated by every release."
+          fi
+          package=$(cd pacman && ls *.pkg.tar.zst)
+          gh release upload pacman --repo "$repo" --clobber "pacman/$package"
+          gh release upload pacman --repo "$repo" --clobber pacman/kovarex-commander.db pacman/kovarex-commander.files
+          for old in $(gh release view pacman --repo "$repo" --json assets --jq '.assets[].name' | grep '\.pkg\.tar\.zst$' | grep -vx "$package"); do
+            gh release delete-asset pacman "$old" --repo "$repo" --yes
+          done
