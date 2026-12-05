@@ -1,8 +1,9 @@
 requires config::platform == Platform::Linux;
 
-// The icons left of the names, from the icon theme by content type as the desktop's file managers show them.
-// A file's type is guessed from its name alone (no file is read), once per extension: a cell bound while
-// scrolling costs a hash lookup, and the startup none, as only the rows on screen are bound.
+// The icons left of the names: a file's from the icon theme by content type, as the desktop's file managers
+// show them, guessed from its name alone (no file is read) once per extension, so a cell bound while scrolling
+// costs a hash lookup. Directories are a yellow folder as Windows draws them, whatever the theme (kovarex:
+// "folders yellow pls"), painted here once into a texture: no file to ship or find.
 namespace GtkIcons
 {
   GIcon* of(const FileEntry& entry)
@@ -10,7 +11,7 @@ namespace GtkIcons
     if (entry.isParentLink())
       return GtkIcons::named("go-up");
     if (entry.isDirectory)
-      return GtkIcons::ofType("inode/directory");
+      return GtkIcons::folder();
     std::StringView extension = entry.extension();
     if (extension.empty())
       return GtkIcons::ofType(entry.isExecutable ? "application/x-executable" : "application/octet-stream");
@@ -45,6 +46,78 @@ namespace GtkIcons
     return icon;
   }
 
+  // A 32 by 32 texture (16 logical pixels, sharp at a scale of 2): the back with its tab, the front over it,
+  // each with a darker outline, 4 by 4 samples per pixel for smooth corners.
+  GIcon* folder()
+  {
+    if (GtkIcons::folderIcon)
+      return GtkIcons::folderIcon;
+    const i32 SIZE = 32;
+    std::Vector<u8> pixels(usize(SIZE * SIZE * 4), 0);
+    for (i32 y = 0; y < SIZE; ++y)
+      for (i32 x = 0; x < SIZE; ++x)
+      {
+        f32 red = 0, green = 0, blue = 0, alpha = 0;
+        for (i32 sy = 0; sy < 4; ++sy)
+          for (i32 sx = 0; sx < 4; ++sx)
+          {
+            f32 px = f32(x) + (f32(sx) + 0.5f) / 4;
+            f32 py = f32(y) + (f32(sy) + 0.5f) / 4;
+            u32 color = GtkIcons::folderSample(px, py);
+            if ((color >> 24) == 0)
+              continue;
+            red += f32((color >> 16) & 0xff);
+            green += f32((color >> 8) & 0xff);
+            blue += f32(color & 0xff);
+            alpha += 1;
+          }
+        if (alpha == 0)
+          continue;
+        u8* pixel = &pixels[usize((y * SIZE + x) * 4)];
+        pixel[0] = u8(red / alpha);
+        pixel[1] = u8(green / alpha);
+        pixel[2] = u8(blue / alpha);
+        pixel[3] = u8(alpha * 255 / 16);
+      }
+    GBytes* bytes = g_bytes_new(pixels.data(), pixels.size());
+    GtkIcons::folderIcon = (GIcon*)gdk_memory_texture_new(SIZE, SIZE, GDK_MEMORY_R8G8B8A8, bytes, usize(SIZE * 4));
+    g_bytes_unref(bytes);
+    return GtkIcons::folderIcon;
+  }
+
+  // The folder's colour at a point of the 32 by 32 square, 0xAARRGGBB (0 outside): the front panel, lighter at
+  // the top, over the back and its tab.
+  u32 folderSample(f32 x, f32 y)
+  {
+    const u32 OUTLINE = 0xffb07d1a;
+    if (GtkIcons::inRoundedBox(x, y, 2.5f, 10.5f, 29.5f, 27.5f, 2))
+    {
+      if (!GtkIcons::inRoundedBox(x, y, 3.5f, 11.5f, 28.5f, 26.5f, 1.5f))
+        return OUTLINE;
+      f32 t = (y - 11.5f) / 15;
+      u32 green = u32(222 - 26 * t);
+      u32 blue = u32(110 - 50 * t);
+      return 0xffff0000 | (green << 8) | blue;
+    }
+    bool back = GtkIcons::inRoundedBox(x, y, 2.5f, 7.5f, 29.5f, 14, 2);
+    bool tab = GtkIcons::inRoundedBox(x, y, 2.5f, 4.5f, 13.5f, 10, 2);
+    if (!back && !tab)
+      return 0;
+    if (GtkIcons::inRoundedBox(x, y, 3.5f, 8.5f, 28.5f, 14, 1.5f) || GtkIcons::inRoundedBox(x, y, 3.5f, 5.5f, 12.5f, 10, 1.5f))
+      return 0xffe8a92e;
+    return OUTLINE;
+  }
+
+  bool inRoundedBox(f32 x, f32 y, f32 left, f32 top, f32 right, f32 bottom, f32 radius)
+  {
+    if (x < left || x > right || y < top || y > bottom)
+      return false;
+    f32 cx = std::clamp(x, left + radius, right - radius);
+    f32 cy = std::clamp(y, top + radius, bottom - radius);
+    return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius * radius;
+  }
+
+  GIcon* folderIcon = nullptr;
   std::HashMap<std::String, GIcon*> byExtension; // ".sgf": the icon of the type its name says
   std::HashMap<std::String, GIcon*> byType;      // "inode/directory", "icon:go-up"
 }
