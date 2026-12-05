@@ -160,7 +160,9 @@ jobs:
           printf '\n[kovarex-commander]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$PWD/pacman" >> /etc/pacman.conf
           pacman -Syu --noconfirm kovarex-commander
           set +e
-          kovarex-commander --console /usr/share/doc/kovarex-commander > run.txt 2>&1
+          # (a folder of its own: the Arch image's pacman.conf extracts nothing under /usr/share/doc)
+          mkdir -p /tmp/listed && touch /tmp/listed/README.md
+          kovarex-commander --console /tmp/listed > run.txt 2>&1
           code=$?
           set -e
           cat run.txt
