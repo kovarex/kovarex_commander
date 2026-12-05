@@ -34,7 +34,9 @@ public:
       std::filesystem::path from = source.lexically_normal();
       if (to == from)
         return std::toString(from.filename().string(), " cannot be copied or moved onto itself");
-      std::String fromText = from.string() + "/";
+      // (the platform's separator: lexically_normal writes '\\' on Windows)
+      std::String fromText = from.string();
+      fromText << char(std::filesystem::path::preferred_separator);
       if (std::StringView(to.string()).starts_with(fromText))
         return std::toString(from.filename().string(), " cannot go into its own subdirectory");
     }

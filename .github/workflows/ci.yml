@@ -158,7 +158,7 @@ jobs:
           # which bring its dependencies (gtk4); the console view needs no display.
           printf '\n[kovarex-commander]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$PWD/pacman" >> /etc/pacman.conf
           pacman -Syu --noconfirm kovarex-commander
-          kovarex-commander --console /usr/share/doc | grep -q kovarex-commander
+          kovarex-commander --console /usr/share/doc/kovarex-commander | grep -q README
 
       - uses: actions/upload-artifact@v4
         with:
