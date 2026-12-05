@@ -1,0 +1,8 @@
+requires config::platform != Platform::Linux;
+
+// FTP comes with libcurl, which only Linux's build links yet.
+std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, std::String& error)
+{
+  error = std::toString(address.server(), ": FTP works only on Linux yet");
+  return std::SharedPtr<FileSystem>();
+}

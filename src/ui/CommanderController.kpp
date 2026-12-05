@@ -86,6 +86,10 @@ public:
         this.showIf(side, panel.goUp());
       case Key::Root:
         this.showIf(side, panel.goRoot());
+      case Key::Connect:
+        this.connect();
+      case Key::Disconnect:
+        this.disconnect();
     }
     return true;
   }
@@ -195,13 +199,19 @@ private:
     if (!entry->isDirectory || entry->sizeKnown)
       return;
     std::filesystem::path directory = panel.getDirectory() / entry->name;
-    if (const std::SharedPtr<FileSystem>& archive = panel.getFileSystem())
-    {
-      panel.setDirectorySize(entry->name, archive->sizeOf(directory.lexically_relative(archive->root())));
-      return this.window.showPanel(side);
-    }
+    std::SharedPtr<FileSystem> place = panel.getFileSystem();
     std::SharedPtr<u64> size = std::makeShared<u64>(0);
-    this.window.runInBackground([directory, size]() { *size = FileJob::sizeOf(directory); }, [&this, side, directory, size]()
+    std::Function<void()> count = [directory, size, place]()
+    {
+      try
+      {
+        *size = place ? place->sizeOf(directory.lexically_relative(place->root())) : FileJob::sizeOf(directory);
+      }
+      catch (const std::Exception&)
+      {
+      }
+    };
+    this.window.runInBackground(std::move(count), [&this, side, directory, size]()
     {
       Panel& owner = this.commander.panel(side);
       if (owner.getDirectory() != directory.parent_path())
@@ -265,8 +275,7 @@ private:
     if (error)
       return this.window.showMessage(std::toString(temporary.parent_path().string(), ": ", error.message()));
     std::Vector<std::filesystem::path> sources{file};
-    std::SharedPtr<FileJob> job = std::makeShared<FileJob>(JobKind::Copy, sources, temporary);
-    job->from = archive;
+    std::SharedPtr<FileJob> job = std::makeShared<FileJob>(JobKind::Copy, sources, temporary, ConflictPolicy::Overwrite, archive);
     this.jobRunning = true;
     this.window.runJob(job, [&this, job, temporary, mode]()
     {
@@ -279,14 +288,83 @@ private:
     });
   }
 
-  // The archive the active panel shows, said to be read-only; false for a local directory.
-  bool readOnly()
+  // An operation the active panel's archive or server has not got is refused with a message; false for a
+  // local directory, and for a copy in (a new folder) where the place takes one.
+  bool readOnly(bool copiesIn = false)
   {
-    const std::SharedPtr<FileSystem>& archive = this.commander.activePanel().getFileSystem();
-    if (archive)
-      this.window.showMessage(std::toString(archive->root().filename().string(),
-                                            " is read-only: archives can only be copied out yet"));
-    return bool(archive);
+    const std::SharedPtr<FileSystem>& place = this.commander.activePanel().getFileSystem();
+    if (!place || (copiesIn && place->writable()))
+      return false;
+    this.window.showMessage(place->unsupported());
+    return true;
+  }
+
+  // The archive or server a path is in, of the two the panels show; empty for a local path.
+  std::SharedPtr<FileSystem> placeOf(const std::filesystem::path& path) const
+  {
+    for (Side side : Side::values)
+      if (const std::SharedPtr<FileSystem>& place = this.commander.panel(side).getFileSystem())
+      {
+        std::filesystem::path inside = path.lexically_relative(place->root());
+        if (!inside.empty() && *inside.begin() != "..")
+          return place;
+      }
+    return std::SharedPtr<FileSystem>();
+  }
+
+  // Ctrl+F: an FTP server's address (and its password, never kept on disk), then the active panel on it.
+  void connect()
+  {
+    this.window.askText("Connect to FTP server ([ftp:// or ftps://][user@]host[:port][/path]):", this.lastServer,
+                        [&this](std::String text)
+    {
+      std::Optional<FtpAddress> parsed = FtpAddress::parse(text);
+      if (!parsed)
+        return this.window.showMessage(std::toString("Not an FTP address: ", text));
+      FtpAddress address = *parsed;
+      this.lastServer = address.server();
+      if (!address.path.empty())
+        this.lastServer << "/" << address.path;
+      if (address.user.empty() || address.user == "anonymous" || !address.password.empty())
+        return this.connectTo(address);
+      this.window.askSecret(std::toString("Password for ", address.server(), ":"), [&this, address](std::String password)
+      {
+        FtpAddress withPassword = address;
+        withPassword.password = password;
+        this.connectTo(withPassword);
+      });
+    });
+  }
+
+  // Logging in and the first listing take a round trip or more: on a worker thread.
+  void connectTo(FtpAddress address)
+  {
+    Side side = this.commander.activeSide();
+    this.window.showMessage(std::toString("Connecting to ", address.server(), "..."));
+    std::SharedPtr<std::SharedPtr<FileSystem>> server = std::makeShared<std::SharedPtr<FileSystem>>();
+    std::SharedPtr<std::String> error = std::makeShared<std::String>();
+    this.window.runInBackground([address, server, error]() { *server = openFtp(address, *error); },
+                                [&this, side, address, server, error]()
+    {
+      if (!*server)
+        return this.window.showMessage(*error);
+      Panel& panel = this.commander.panel(side);
+      if (!panel.mount(*server, std::filesystem::path(address.path)))
+        return this.window.showMessage(panel.error());
+      this.window.showPanel(side);
+      this.window.showMessage(std::toString("Connected to ", address.server()));
+    });
+  }
+
+  void disconnect()
+  {
+    Side side = this.commander.activeSide();
+    Panel& panel = this.commander.panel(side);
+    std::String title = panel.title();
+    if (!panel.leave())
+      return this.window.showMessage("Not connected to a server");
+    this.window.showPanel(side);
+    this.window.showMessage(std::toString("Disconnected from ", title));
   }
 
   // F5 and F6: the target, the other panel's directory unless edited, is asked first (a relative path is the
@@ -299,13 +377,16 @@ private:
     std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Move ", This::describe(sources), " to:");
     std::String initial = this.commander.otherPanel().getDirectory().string();
     std::filesystem::path base = this.commander.activePanel().getDirectory();
-    std::SharedPtr<FileSystem> archive = this.commander.activePanel().getFileSystem();
-    this.window.askText(title, initial, [&this, kind, sources, base, archive](std::String target)
+    std::SharedPtr<FileSystem> from = this.commander.activePanel().getFileSystem();
+    this.window.askText(title, initial, [&this, kind, sources, base, from](std::String target)
     {
       std::filesystem::path to(target);
-      std::SharedPtr<FileJob> job = std::makeShared<FileJob>(kind, sources, to.is_absolute() ? to : base / to);
-      job->from = archive;
-      this.start(job);
+      if (!to.is_absolute())
+        to = base / to;
+      std::SharedPtr<FileSystem> into = this.placeOf(to.lexically_normal());
+      if (into && into == from)
+        return this.window.showMessage(std::toString("Copies within ", into->title(std::filesystem::path()), " come later"));
+      this.start(std::makeShared<FileJob>(kind, sources, to, ConflictPolicy::Overwrite, from, into));
     });
   }
 
@@ -328,15 +409,22 @@ private:
 
   void newFolder()
   {
-    if (this.readOnly())
+    if (this.readOnly(true))
       return;
     this.window.askText("New folder:", "", [&this](std::String name)
     {
       if (name.empty())
         return;
       Panel& panel = this.commander.activePanel();
+      if (const std::SharedPtr<FileSystem>& place = panel.getFileSystem())
+      {
+        std::String failure = place->makeDirectory((panel.getDirectory() / name).lexically_relative(place->root()));
+        if (!failure.empty())
+          return this.window.showMessage(failure);
+      }
       std::ErrorCode error;
-      std::filesystem::create_directory(panel.getDirectory() / name, error);
+      if (panel.isLocal())
+        std::filesystem::create_directory(panel.getDirectory() / name, error);
       if (error)
         return this.window.showMessage(std::toString(name, ": ", error.message()));
       panel.reload();
@@ -442,5 +530,6 @@ private:
   Commander& commander;
   CommanderWindow& window;
   bool jobRunning = false; // one file job at a time
+  std::String lastServer;  // Ctrl+F's last address, without its password
   std::String search;      // the quick search's text; empty when none is open
 };

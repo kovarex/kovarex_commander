@@ -18,12 +18,6 @@ public:
       absolute = std::filesystem::absolute(directory).lexically_normal();
       if (absolute.has_relative_path() && absolute.filename().empty())
         absolute = absolute.parent_path();
-      if (absolute.has_relative_path())
-      {
-        FileEntry& parent = listed.emplace_back();
-        parent.name = "..";
-        parent.isDirectory = true;
-      }
       std::String failure;
       place = this.placeOf(absolute, failure);
       if (!failure.empty())
@@ -48,6 +42,13 @@ public:
         for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
           if (this.showHidden || !item.path().filename().string().starts_with('.'))
             listed.push_back(This::entryOf(item));
+      if (absolute.has_relative_path() && !(place && !place->leadsOut() && absolute == place->root()))
+      {
+        FileEntry parent;
+        parent.name = "..";
+        parent.isDirectory = true;
+        listed.insert(listed.begin(), std::move(parent));
+      }
     }
     catch (const std::filesystem::filesystem_error& failure)
     {
@@ -74,6 +75,8 @@ public:
   // The same directory listed again (its files changed): the cursor stays on its entry, the marks on theirs.
   bool reload()
   {
+    if (this.mounted)
+      this.mounted->refresh();
     std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
     std::Vector<std::String> marked;
     for (const FileEntry* entry : this.selection())
@@ -91,7 +94,51 @@ public:
   bool forward() { return this.historyIndex + 1 < this.history.size() && this.travel(this.historyIndex + 1); }
 
   // Ctrl+\: the root of the file system the directory is on.
-  bool goRoot() { return this.directory.root_path() != this.directory && this.load(this.directory.root_path()); }
+  // On a server, its login directory.
+  bool goRoot()
+  {
+    std::filesystem::path top = this.mounted && !this.mounted->leadsOut() ? this.mounted->root() : this.directory.root_path();
+    return top != this.directory && this.load(top);
+  }
+
+  // A server's place opened in the panel (Ctrl+F), at a directory inside it if it has that, else at its top.
+  bool mount(std::SharedPtr<FileSystem> place, const std::filesystem::path& start)
+  {
+    std::SharedPtr<FileSystem> before = this.mounted;
+    this.mounted = place;
+    if ((!start.empty() && this.load(place->root() / start)) || this.load(place->root()))
+      return true;
+    this.mounted = before;
+    return false;
+  }
+
+  // Ctrl+Shift+F: off the server, back to the last local directory the panel showed.
+  bool leave()
+  {
+    if (!this.mounted || this.mounted->leadsOut())
+      return false;
+    std::filesystem::path top = this.mounted->root();
+    std::filesystem::path back = std::filesystem::current_path();
+    for (usize i = this.history.size(); i-- > 0;)
+    {
+      std::filesystem::path inside = this.history[i].lexically_relative(top);
+      if (inside.empty() || *inside.begin() == "..")
+      {
+        back = this.history[i];
+        break;
+      }
+    }
+    this.mounted.reset();
+    return this.load(back);
+  }
+
+  // The panel's title: the directory, or what the archive or server calls it ("ftp://host/pub").
+  std::String title() const
+  {
+    if (!this.mounted)
+      return this.directory.string();
+    return this.mounted->title(this.directory.lexically_relative(this.mounted->root()));
+  }
 
   // Ctrl+H: entries whose names start with '.' hidden or shown.
   void toggleHidden()
@@ -185,7 +232,8 @@ public:
 
   bool goUp()
   {
-    if (!this.directory.has_relative_path())
+    bool serverTop = this.mounted && !this.mounted->leadsOut() && this.directory == this.mounted->root();
+    if (!this.directory.has_relative_path() || serverTop)
       return false;
     std::String from = this.directory.filename().string();
     if (!this.load(this.directory.parent_path()))

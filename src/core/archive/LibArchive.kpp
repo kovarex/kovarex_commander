@@ -51,6 +51,11 @@ public:
 
   virtual const std::filesystem::path& root() const override { return this.file; }
 
+  virtual std::String unsupported() const override
+  {
+    return std::toString(this.file.filename().string(), " is read-only: archives can only be copied out yet");
+  }
+
   virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) override
   {
     std::String key = This::keyOf(inside);
@@ -62,6 +67,17 @@ public:
   }
 
   virtual u64 sizeOf(const std::filesystem::path& inside) override { return this.sizeUnder(This::keyOf(inside)); }
+
+  virtual bool exists(const std::filesystem::path& inside) override
+  {
+    std::String key = This::keyOf(inside);
+    return this.directories.contains(key) || this.positions.contains(key);
+  }
+
+  virtual bool isDirectory(const std::filesystem::path& inside) override
+  {
+    return this.directories.contains(This::keyOf(inside));
+  }
 
   virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) override
   {

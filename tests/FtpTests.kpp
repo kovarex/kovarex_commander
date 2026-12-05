@@ -1,0 +1,90 @@
+requires config::platform == Platform::Linux;
+
+// The FTP client against a real server, only when KOVAREX_COMMANDER_FTP_TEST names one as
+// "ftp://user:password@host:port|/its/root/directory" (a server on this machine, serving that directory, with
+// a pub directory holding a.txt and deep/b.txt). Without it the test does nothing.
+suite Ftp
+{
+  test BrowsesCopiesBothWaysAndDisconnects : TemporaryTree
+  {
+    const char* setting = getenv("KOVAREX_COMMANDER_FTP_TEST");
+    if (!setting)
+      return;
+    std::StringView text(setting);
+    usize bar = text.find('|');
+    require(bar != std::StringView::npos);
+    std::String url(text.substr(0, bar));
+    std::filesystem::path served(std::String(text.substr(bar + 1)));
+    Commander commander(this.root / "Beta", this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+
+    window.answer = std::toString(url, "/pub");
+    controller.handleKey(Key::Connect);
+    require(!panel.isLocal(), window.calls.back());
+    check(panel.title().ends_with("/pub"));
+    check(TemporaryTree::names(panel) == std::Vector<std::String>{"..", "deep", "a.txt"});
+    check(panel.getEntries()[2].size == 6);
+
+    // Down: deep to the local panel, by F5 with the target as offered.
+    window.answer.clear();
+    panel.moveCursorTo("deep");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::file_size(this.root / "deep" / "b.txt") == 5);
+    panel.moveCursorTo("a.txt");
+    controller.handleKey(Key::Space);
+
+    // Up: a file and a directory from the right panel into pub.
+    controller.handleKey(Key::Tab);
+    Panel& local = commander.panel(Side::Right);
+    local.moveCursorTo("zeta.txt");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::file_size(served / "pub" / "zeta.txt") == 7);
+    local.moveCursorTo("alpha");
+    controller.handleKey(Key::Move);
+    check(std::filesystem::file_size(served / "pub" / "alpha" / "inner.txt") == 1);
+    check(!std::filesystem::exists(this.root / "alpha"));
+    check(std::find(TemporaryTree::names(panel).begin(), TemporaryTree::names(panel).end(), "alpha") !=
+          TemporaryTree::names(panel).end()); // the server's panel shows it after the job
+
+    // A new folder on the server; rename and delete there are refused.
+    controller.handleKey(Key::Tab);
+    window.answer = "made";
+    controller.handleKey(Key::NewFolder);
+    check(std::filesystem::is_directory(served / "pub" / "made"));
+    controller.handleKey(Key::Delete);
+    check(window.calls.back().ends_with("renaming and deleting on FTP servers come later"));
+
+    controller.handleKey(Key::Backspace);
+    check(TemporaryTree::names(panel).front() != ".."); // the login directory: no way out by ".."
+    controller.handleKey(Key::Disconnect);
+    check(panel.isLocal() && panel.getDirectory() == this.root / "Beta");
+
+    std::filesystem::remove(served / "pub" / "zeta.txt");
+    std::filesystem::remove_all(served / "pub" / "alpha");
+    std::filesystem::remove_all(served / "pub" / "made");
+  }
+
+  test AsksForAPasswordAndReportsAWrongOne : TemporaryTree
+  {
+    const char* setting = getenv("KOVAREX_COMMANDER_FTP_TEST");
+    if (!setting)
+      return;
+    std::StringView text(setting);
+    std::Optional<FtpAddress> address = FtpAddress::parse(text.substr(0, text.find('|')));
+    require(address.hasValue());
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    FtpAddress without = *address;
+    without.password.clear();
+    window.answer = without.server();
+    window.secret = "wrong";
+    controller.handleKey(Key::Connect);
+    check(window.calls[1] == std::toString("secret Password for ", without.server(), ":"));
+    check(commander.panel(Side::Left).isLocal());
+    check(window.calls.back().find("530") != std::String::npos || window.calls.back().find("Login") != std::String::npos ||
+          window.calls.back().find("login") != std::String::npos, window.calls.back());
+  }
+}

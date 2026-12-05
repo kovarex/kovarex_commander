@@ -1,0 +1,68 @@
+// FTP directory listings as servers write them.
+suite FtpListings
+{
+  test ParsesMlsd
+  {
+    std::String text = "type=cdir;modify=20261201000000; .\r\n"
+                       "type=dir;modify=20261205010203;perm=fle; Music\r\n"
+                       "type=file;size=1234;modify=20260101120000;UNIX.mode=0755; run me.sh\r\n"
+                       "type=file;size=7; notes.txt\r\n";
+    std::Vector<FileEntry> entries = FtpListing::parse(text, true, std::SystemClock::now());
+    require(entries.size() == 3);
+    check(entries[0].name == "Music" && entries[0].isDirectory);
+    check(Format::time(entries[0].modified) == "2026-12-05 01:02");
+    check(entries[1].name == "run me.sh" && entries[1].size == 1234 && entries[1].isExecutable);
+    check(entries[2].name == "notes.txt" && entries[2].size == 7 && !entries[2].isExecutable);
+  }
+
+  test ParsesUnixList
+  {
+    std::CivilTime civil;
+    civil.year = 2026;
+    civil.month = 12;
+    civil.day = 5;
+    std::SystemClock::time_point now = *std::fromCivilTime(civil);
+    std::String text = "total 12\n"
+                       "drwxr-xr-x    2 ftp      ftp          4096 Dec  4 21:05 pub\n"
+                       "-rwxr--r--    1 1000     1000     12345678 Jan  3  2025 big file.iso\n"
+                       "lrwxrwxrwx    1 ftp          9 Dec 30 10:00 latest -> pub/x.txt\n"
+                       "drwxr-xr-x    2 ftp      ftp          4096 Dec  4 21:05 ..\n";
+    std::Vector<FileEntry> entries = FtpListing::parse(text, false, now);
+    require(entries.size() == 3);
+    check(entries[0].name == "pub" && entries[0].isDirectory && entries[0].size == 0);
+    check(Format::time(entries[0].modified) == "2026-12-04 21:05");
+    check(entries[1].name == "big file.iso" && entries[1].size == 12345678 && entries[1].isExecutable);
+    check(Format::time(entries[1].modified) == "2025-01-03 00:00");
+    check(entries[2].name == "latest" && entries[2].isSymlink); // no group column
+    check(Format::time(entries[2].modified) == "2025-12-30 10:00"); // not in the future: last year's
+  }
+
+  test ParsesDosList
+  {
+    std::Vector<FileEntry> entries = FtpListing::parse("12-05-26  01:02PM       <DIR>          My Docs\r\n"
+                                                       "01-03-25  09:15AM              1024 a.txt\r\n",
+                                                       false, std::SystemClock::now());
+    require(entries.size() == 2);
+    check(entries[0].name == "My Docs" && entries[0].isDirectory);
+    check(Format::time(entries[0].modified) == "2026-12-05 13:02");
+    check(entries[1].name == "a.txt" && entries[1].size == 1024);
+  }
+}
+
+suite FtpAddresses
+{
+  test ParsesWhatIsTyped
+  {
+    std::Optional<FtpAddress> full = FtpAddress::parse(" ftp://me:se:cret@nas.local:2121/pub/go/ ");
+    require(full.hasValue());
+    check(full->user == "me" && full->password == "se:cret" && full->host == "nas.local" && full->port == 2121);
+    check(full->path == "pub/go" && !full->secure);
+    check(full->server() == "ftp://me@nas.local:2121");
+    std::Optional<FtpAddress> bare = FtpAddress::parse("ftp.example.org");
+    require(bare.hasValue());
+    check(bare->user.empty() && bare->port == 21 && bare->path.empty() && bare->server() == "ftp://ftp.example.org");
+    check(FtpAddress::parse("ftps://a@b")->secure);
+    check(!FtpAddress::parse("host:99999").hasValue());
+    check(!FtpAddress::parse("").hasValue());
+  }
+}

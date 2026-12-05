@@ -2,23 +2,31 @@
 // window polls its progress (atomics, and the name being worked on under a mutex), offers to cancel it, and
 // reloads the panels when it is finished. A copy or move takes its sources into a directory, or, for a
 // single source and a target that is no directory, to that name (F6 as rename). A directory onto a
-// directory merges; a file onto a file follows the policy. The first error ends the job.
+// directory merges; a file onto a file follows the policy. The first error ends the job. Sources in an
+// archive or on a server (from) are copied out; a target on a server (into) takes a copy or a move in.
 class FileJob
 {
 public:
   FileJob(JobKind kind, std::Vector<std::filesystem::path> sources, std::filesystem::path target,
-          ConflictPolicy policy = ConflictPolicy::Overwrite)
+          ConflictPolicy policy = ConflictPolicy::Overwrite, std::SharedPtr<FileSystem> from = std::SharedPtr<FileSystem>(),
+          std::SharedPtr<FileSystem> into = std::SharedPtr<FileSystem>())
     : kind(kind)
     , sources(std::move(sources))
     , target(std::move(target))
     , policy(policy)
-  {}
+    , from(std::move(from))
+    , into(std::move(into))
+  {
+    // Asked here, on the UI thread: a server's answer comes from the panel's session.
+    std::ErrorCode ignored;
+    this.targetIsDirectory = this.into ? this.into->isDirectory(this.target.lexically_relative(this.into->root()))
+                                       : std::filesystem::is_directory(this.target, ignored);
+  }
 
   // Where a source goes: into the target directory, or a single source to the target name.
   std::filesystem::path targetOf(const std::filesystem::path& source) const
   {
-    std::ErrorCode ignored;
-    if (this.sources.size() == 1 && !std::filesystem::is_directory(this.target, ignored))
+    if (this.sources.size() == 1 && !this.targetIsDirectory)
       return this.target;
     return this.target / source.filename();
   }
@@ -28,8 +36,12 @@ public:
   {
     if (this.kind == JobKind::Trash || this.kind == JobKind::Delete)
       return std::String();
+    if (this.from && this.into)
+      return "copies go between a server or an archive and a local directory, not between two of them";
+    if (this.into && !this.into->writable())
+      return std::toString(this.into->title(std::filesystem::path()), " is read-only");
     std::ErrorCode ignored;
-    for (std::filesystem::path above = this.target; above.has_relative_path(); above = above.parent_path())
+    for (std::filesystem::path above = this.target; !this.into && above.has_relative_path(); above = above.parent_path())
     {
       bool blocks = above != this.target || Archive::recognises(above.filename().string());
       if (blocks && std::filesystem::is_regular_file(above, ignored))
@@ -56,8 +68,12 @@ public:
       return result;
     std::ErrorCode ignored;
     for (const std::filesystem::path& source : this.sources)
-      if (std::filesystem::exists(std::filesystem::symlink_status(this.targetOf(source), ignored)))
-        result.push_back(this.targetOf(source));
+    {
+      std::filesystem::path to = this.targetOf(source);
+      if (this.into ? this.into->exists(to.lexically_relative(this.into->root()))
+                    : std::filesystem::exists(std::filesystem::symlink_status(to, ignored)))
+        result.push_back(to);
+    }
     return result;
   }
 
@@ -68,7 +84,9 @@ public:
     try
     {
       if (this.from && this.kind != JobKind::Copy)
-        throw std::RuntimeError(std::toString(this.from->root().filename().string(), " is read-only"));
+        throw std::RuntimeError(this.from->unsupported());
+      if (this.into && this.kind != JobKind::Copy && this.kind != JobKind::Move)
+        throw std::RuntimeError(this.into->unsupported());
       if (this.kind == JobKind::Copy || this.kind == JobKind::Move)
         for (const std::filesystem::path& source : this.sources)
         {
@@ -85,10 +103,20 @@ public:
           case JobKind::Copy:
             if (this.from)
               this.from->fetch(this.inside(source), this.targetOf(source), this);
+            else if (this.into)
+              this.into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
             else
               this.copy(source, this.targetOf(source));
           case JobKind::Move:
-            this.move(source, this.targetOf(source));
+            if (this.into)
+            {
+              u64 skipped = this.skippedItems.load();
+              this.into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
+              if (!this.cancelRequested.load() && this.skippedItems.load() == skipped)
+                std::filesystem::remove_all(source); // only what went whole
+            }
+            else
+              this.move(source, this.targetOf(source));
           case JobKind::Trash:
             std::String failure = trash(source);
             if (!failure.empty())
@@ -128,7 +156,9 @@ public:
   std::Atomic<u64> doneItems = 0;  // sources done
   std::Atomic<bool> cancelRequested = false; // checked between files
   std::Atomic<bool> finished = false;
-  std::SharedPtr<FileSystem> from; // the archive the sources are in (only a copy out), empty for local sources
+  std::Atomic<u64> skippedItems = 0; // files a server's store left as they were (the Skip policy)
+  const std::SharedPtr<FileSystem> from; // where the sources are when not local (only a copy out)
+  const std::SharedPtr<FileSystem> into; // where the target is when not local
 
 private:
   void copy(const std::filesystem::path& from, const std::filesystem::path& to)
@@ -211,7 +241,7 @@ public:
     return total;
   }
 
-  // For a FileSystem's fetch.
+  // For a FileSystem's fetch and store.
   void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
 
   void setCurrent(std::StringView name)
@@ -221,6 +251,8 @@ public:
   }
 
 private:
+  bool targetIsDirectory = false; // asked once, by the constructor
+
   std::filesystem::path inside(const std::filesystem::path& source) const { return source.lexically_relative(this.from->root()); }
 
   std::Mutex mutex; // guards the two texts

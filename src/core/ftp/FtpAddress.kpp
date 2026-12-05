@@ -1,0 +1,68 @@
+// Where Ctrl+F connects, as typed: [ftp:// or ftps://][user[:password]@]host[:port][/path]. ftps:// asks for
+// TLS on the control and data connections (explicit FTPS); ftp:// is plain. No user is anonymous.
+struct FtpAddress
+{
+  static std::Optional<FtpAddress> parse(std::StringView text)
+  {
+    FtpAddress address;
+    while (!text.empty() && text[0] == ' ')
+      text = text.substr(1);
+    while (!text.empty() && text.back() == ' ')
+      text = text.substr(0, text.size() - 1);
+    if (text.starts_with("ftps://"))
+    {
+      address.secure = true;
+      text = text.substr(7);
+    }
+    else if (text.starts_with("ftp://"))
+      text = text.substr(6);
+    usize slash = text.find('/');
+    std::StringView server = text.substr(0, slash);
+    if (slash != std::StringView::npos)
+      address.path = std::String(text.substr(slash + 1));
+    usize at = server.rfind('@');
+    if (at != std::StringView::npos)
+    {
+      std::StringView credentials = server.substr(0, at);
+      server = server.substr(at + 1);
+      usize colon = credentials.find(':');
+      address.user = std::String(credentials.substr(0, colon));
+      if (colon != std::StringView::npos)
+        address.password = std::String(credentials.substr(colon + 1));
+    }
+    usize colon = server.rfind(':');
+    if (colon != std::StringView::npos && server.find(']', colon) == std::StringView::npos)
+    {
+      std::Optional<u64> port = FtpListing::number(server.substr(colon + 1));
+      if (!port || *port == 0 || *port > 65535)
+        return std::Optional<FtpAddress>();
+      address.port = u16(*port);
+      server = server.substr(0, colon);
+    }
+    if (server.empty() || server.find(' ') != std::StringView::npos)
+      return std::Optional<FtpAddress>();
+    address.host = std::String(server);
+    while (!address.path.empty() && address.path.back() == '/')
+      address.path.pop_back();
+    return address;
+  }
+
+  // "ftp://me@host:2121": the server, never the password.
+  std::String server() const
+  {
+    std::String text = this.secure ? "ftps://" : "ftp://";
+    if (!this.user.empty())
+      text << this.user << "@";
+    text << this.host;
+    if (this.port != 21)
+      text << ":" << std::toString(this.port);
+    return text;
+  }
+
+  std::String user; // empty: anonymous
+  std::String password;
+  std::String host;
+  u16 port = 21;
+  std::String path; // where to start, relative to the login directory
+  bool secure = false;
+};

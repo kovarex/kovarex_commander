@@ -19,7 +19,7 @@ namespace ConsoleView
   std::Vector<std::String> panelLines(const Panel& panel, usize width, usize rows, bool active)
   {
     std::Vector<std::String> lines;
-    std::String title = std::toString(active ? "> " : "  ", panel.getDirectory().string());
+    std::String title = std::toString(active ? "> " : "  ", panel.title());
     lines.push_back(ConsoleView::fit(title, width));
     usize nameWidth = width - ConsoleView::FIXED_COLUMNS;
     lines.push_back(ConsoleView::fit(std::toString("  ", std::alignLeft("Name", nameWidth), " Ext   ",

@@ -1,6 +1,7 @@
-// A place a panel lists that is not a directory of the local file system: an archive (later an FTP server).
+// A place a panel lists that is not a directory of the local file system: an archive or an FTP server.
 // It appears at a path, root(): an archive at its own file's path, so "a.zip/docs" is the directory docs in
-// a.zip and ".." at its top leads back to the directory that holds it. Paths inside are relative to root().
+// a.zip and ".." at its top leads back to the directory that holds it; an FTP server at a made-up one
+// ("/ftp:host"), with no way out by "..". Paths inside are relative to root().
 class FileSystem
 {
 public:
@@ -17,6 +18,44 @@ public:
   // A copy out, on a job's worker thread: the file or directory inside to a local target, following the
   // job's conflict policy, adding to its progress and stopping when it is cancelled. Throws on an error.
   virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) = 0;
+
+  // A copy in, the other way: a local file or directory to a path inside. Throws on an error.
+  virtual void store(const std::filesystem::path& local, const std::filesystem::path& inside, FileJob& job)
+  {
+    (void)local;
+    (void)inside;
+    (void)job;
+    throw std::RuntimeError(std::toString(this.title(std::filesystem::path()), " is read-only"));
+  }
+
+  // A new directory inside; an error's text, empty when made.
+  virtual std::String makeDirectory(const std::filesystem::path& inside)
+  {
+    (void)inside;
+    return std::toString(this.title(std::filesystem::path()), " is read-only");
+  }
+
+  // What is at a path inside: nothing, a file or a directory (a copy's target, a conflict).
+  virtual bool exists(const std::filesystem::path& inside) = 0;
+  virtual bool isDirectory(const std::filesystem::path& inside) = 0;
+
+  // What a panel's title shows for a directory inside.
+  virtual std::String title(const std::filesystem::path& inside) const
+  {
+    return (this.root() / inside).lexically_normal().string();
+  }
+
+  // Whether ".." at the top leads out to the local directory around (an archive), or nowhere (a server).
+  virtual bool leadsOut() const { return true; }
+
+  // Whether a copy can go in (store, makeDirectory).
+  virtual bool writable() const { return false; }
+
+  // Why an operation it has not got (a rename, a delete) is refused.
+  virtual std::String unsupported() const { return std::toString(this.title(std::filesystem::path()), " is read-only"); }
+
+  // Listings kept from before are forgotten, for a reload.
+  virtual void refresh() {}
 };
 
 namespace Archive

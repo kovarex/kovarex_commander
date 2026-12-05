@@ -44,7 +44,7 @@ public:
   void show()
   {
     const Panel& panel = this.panel();
-    std::String path = panel.getDirectory().string();
+    std::String path = panel.title();
     if (!panel.error().empty())
       path << "  (" << panel.error() << ")";
     gtk_label_set_text((GtkLabel*)this.pathLabel, path.c_str());

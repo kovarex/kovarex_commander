@@ -86,6 +86,11 @@ public:
     new GtkTextRequest((GtkWindow*)this.window, title, initial, std::move(accept));
   }
 
+  virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) override
+  {
+    new GtkTextRequest((GtkWindow*)this.window, title, "", std::move(accept), true);
+  }
+
   // GTK's own question dialog, its last button Cancel.
   virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
   {
@@ -169,6 +174,7 @@ public:
     if ((state & GDK_SUPER_MASK) != 0)
       return false;
     std::Optional<Key> key = alt ? This::altKey(keyValue) :
+                             control && (state & GDK_SHIFT_MASK) != 0 ? This::controlShiftKey(keyValue) :
                              control ? This::controlKey(keyValue) :
                              (state & GDK_SHIFT_MASK) != 0 ? This::shiftKey(keyValue) : std::Optional<Key>();
     if (!key && !control && !alt)
@@ -314,6 +320,16 @@ private:
     return bar;
   }
 
+  static std::Optional<Key> controlShiftKey(u32 keyValue)
+  {
+    switch (keyValue)
+    {
+      case GDK_KEY_f, GDK_KEY_F:
+        return Key::Disconnect;
+    }
+    return This::controlKey(keyValue);
+  }
+
   static std::Optional<Key> controlKey(u32 keyValue)
   {
     switch (keyValue)
@@ -332,6 +348,8 @@ private:
         return Key::Parent;
       case GDK_KEY_backslash:
         return Key::Root;
+      case GDK_KEY_f, GDK_KEY_F:
+        return Key::Connect;
     }
     return std::Optional<Key>();
   }

@@ -5,7 +5,9 @@ requires config::platform == Platform::Linux;
 class GtkTextRequest
 {
 public:
-  GtkTextRequest(GtkWindow* parent, std::StringView title, std::StringView initial, std::Function<void(std::String)> accept)
+  // secret: a password, its characters not shown.
+  GtkTextRequest(GtkWindow* parent, std::StringView title, std::StringView initial, std::Function<void(std::String)> accept,
+                 bool secret = false)
     : accept(std::move(accept))
   {
     std::String titleText(title);
@@ -22,6 +24,11 @@ public:
     gtk_box_append((GtkBox*)box, label);
     this.entry = gtk_entry_new();
     gtk_editable_set_text((GtkEditable*)this.entry, initialText.c_str());
+    if (secret)
+    {
+      gtk_entry_set_visibility((GtkEntry*)this.entry, 0);
+      gtk_entry_set_input_purpose((GtkEntry*)this.entry, GTK_INPUT_PURPOSE_PASSWORD);
+    }
     gtk_box_append((GtkBox*)box, this.entry);
     GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);

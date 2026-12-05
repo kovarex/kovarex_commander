@@ -1,0 +1,433 @@
+requires config::platform == Platform::Linux;
+
+extern "C" import "curl/curl.h";
+
+// The FTP client, libcurl's: a session is one control connection (an easy handle, which keeps it open
+// between requests). The panel's listings use one session on the UI thread; a job opens a session of its
+// own on its worker thread, so a copy never waits for the panel nor the panel for a copy.
+class FtpSession
+{
+public:
+  FtpSession(const FtpAddress& address) : address(address) { this.handle = curl_easy_init(); }
+  ~FtpSession() { curl_easy_cleanup(this.handle); }
+
+  // A directory's entries: MLSD, or LIST where the server has no MLSD. An error's text, empty when listed.
+  std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries)
+  {
+    while (true)
+    {
+      std::String text;
+      this.reset(this.url(inside, true));
+      curl_easy_setopt(this.handle, CURLOPT_WRITEFUNCTION, ftpAppend);
+      curl_easy_setopt(this.handle, CURLOPT_WRITEDATA, &text);
+      if (this.machine)
+        curl_easy_setopt(this.handle, CURLOPT_CUSTOMREQUEST, "MLSD");
+      CURLcode code = curl_easy_perform(this.handle);
+      if (code == CURLE_OK)
+      {
+        entries = FtpListing::parse(text, this.machine, std::SystemClock::now());
+        return std::String();
+      }
+      if (!this.machine || This::fatal(code))
+        return this.errorOf(code);
+      this.machine = false; // no MLSD: LIST from now on
+    }
+  }
+
+  // A file to a local path, adding to the job's progress; stops early when the job is cancelled.
+  void download(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job)
+  {
+    std::String text = target.string();
+    std::OutFileStream out(text);
+    if (!out.is_open())
+      throw std::RuntimeError(std::toString("cannot write ", text));
+    FtpTransfer transfer;
+    transfer.job = &job;
+    transfer.out = &out;
+    this.reset(this.url(inside, false));
+    curl_easy_setopt(this.handle, CURLOPT_WRITEFUNCTION, ftpWrite);
+    curl_easy_setopt(this.handle, CURLOPT_WRITEDATA, &transfer);
+    CURLcode code = curl_easy_perform(this.handle);
+    out.close();
+    if (job.cancelRequested.load())
+    {
+      std::ErrorCode ignored;
+      std::filesystem::remove(target, ignored); // half a file is no copy
+      return;
+    }
+    if (code != CURLE_OK)
+      throw std::RuntimeError(std::toString(inside.filename().string(), ": ", this.errorOf(code)));
+    if (!out)
+      throw std::RuntimeError(std::toString("cannot write ", text));
+  }
+
+  // A local file to a path inside (the directories above made as needed), replacing one there.
+  void upload(const std::filesystem::path& local, const std::filesystem::path& inside, FileJob& job)
+  {
+    std::String text = local.string();
+    FtpTransfer transfer;
+    transfer.job = &job;
+    transfer.in = fopen(text.c_str(), "rb");
+    if (!transfer.in)
+      throw std::RuntimeError(std::toString("cannot read ", text));
+    this.reset(this.url(inside, false));
+    curl_easy_setopt(this.handle, CURLOPT_UPLOAD, i64(1));
+    curl_easy_setopt(this.handle, CURLOPT_READFUNCTION, ftpRead);
+    curl_easy_setopt(this.handle, CURLOPT_READDATA, &transfer);
+    curl_easy_setopt(this.handle, CURLOPT_INFILESIZE_LARGE, i64(std::filesystem::file_size(local)));
+    curl_easy_setopt(this.handle, CURLOPT_FTP_CREATE_MISSING_DIRS, i64(CURLFTP_CREATE_DIR));
+    CURLcode code = curl_easy_perform(this.handle);
+    fclose(transfer.in);
+    if (code != CURLE_OK && !job.cancelRequested.load())
+      throw std::RuntimeError(std::toString(local.filename().string(), ": ", this.errorOf(code)));
+  }
+
+  // MKD, by its full path: curl sends quoted commands before it changes directory, from wherever the
+  // connection's last request left it. The login directory's path is the server's answer to PWD on login.
+  std::String makeDirectory(const std::filesystem::path& inside)
+  {
+    if (this.entryPath.empty())
+    {
+      this.reset(this.url(std::filesystem::path(), true));
+      curl_easy_setopt(this.handle, CURLOPT_NOBODY, i64(1));
+      CURLcode code = curl_easy_perform(this.handle);
+      if (code != CURLE_OK)
+        return this.errorOf(code);
+      char* path = nullptr;
+      curl_easy_getinfo(this.handle, CURLINFO_FTP_ENTRY_PATH, &path);
+      this.entryPath = path ? std::String(path) : std::String("/");
+    }
+    std::String command = std::toString("MKD ", this.entryPath, this.entryPath.ends_with('/') ? "" : "/",
+                                        inside.generic_string());
+    curl_slist* commands = curl_slist_append(nullptr, command.c_str());
+    this.reset(this.url(std::filesystem::path(), true));
+    curl_easy_setopt(this.handle, CURLOPT_NOBODY, i64(1));
+    curl_easy_setopt(this.handle, CURLOPT_QUOTE, commands);
+    CURLcode code = curl_easy_perform(this.handle);
+    curl_easy_setopt(this.handle, CURLOPT_QUOTE, (curl_slist*)nullptr);
+    curl_slist_free_all(commands);
+    return code == CURLE_OK ? std::String() : std::toString(inside.filename().string(), ": ", this.errorOf(code));
+  }
+
+private:
+  // The options every request has; the password is only ever in memory.
+  void reset(const std::String& url)
+  {
+    curl_easy_reset(this.handle);
+    this.errorText[0] = 0;
+    curl_easy_setopt(this.handle, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(this.handle, CURLOPT_ERRORBUFFER, &this.errorText[0]);
+    curl_easy_setopt(this.handle, CURLOPT_NOSIGNAL, i64(1));
+    curl_easy_setopt(this.handle, CURLOPT_CONNECTTIMEOUT, i64(15));
+    curl_easy_setopt(this.handle, CURLOPT_SERVER_RESPONSE_TIMEOUT, i64(60));
+    std::String user = this.address.user.empty() ? std::String("anonymous") : this.address.user;
+    curl_easy_setopt(this.handle, CURLOPT_USERNAME, user.c_str());
+    curl_easy_setopt(this.handle, CURLOPT_PASSWORD, this.address.password.c_str());
+    if (this.address.secure)
+      curl_easy_setopt(this.handle, CURLOPT_USE_SSL, i64(CURLUSESSL_ALL));
+  }
+
+  // ftp://host:port/a/b/ for the directory a/b inside, every part escaped; a trailing '/' for a directory.
+  std::String url(const std::filesystem::path& inside, bool directory)
+  {
+    std::String text = std::toString("ftp://", this.address.host.find(':') != std::String::npos ? "[" : "", this.address.host,
+                                     this.address.host.find(':') != std::String::npos ? "]" : "", ":", this.address.port);
+    for (const std::filesystem::path& part : inside)
+    {
+      std::String name = part.string();
+      if (name.empty() || name == "." || name == "/")
+        continue;
+      char* escaped = curl_easy_escape(this.handle, name.c_str(), i32(name.size()));
+      text << "/" << escaped;
+      curl_free(escaped);
+    }
+    if (directory)
+      text << "/";
+    else if (inside.empty())
+      text << "/";
+    return text;
+  }
+
+  std::String errorOf(CURLcode code)
+  {
+    if (this.errorText[0] != 0)
+      return std::String(&this.errorText[0]);
+    return std::String(curl_easy_strerror(code));
+  }
+
+  // Errors MLSD's absence does not explain: LIST would fail the same way.
+  static bool fatal(CURLcode code)
+  {
+    return code == CURLE_COULDNT_RESOLVE_HOST || code == CURLE_COULDNT_CONNECT || code == CURLE_LOGIN_DENIED ||
+           code == CURLE_OPERATION_TIMEDOUT || code == CURLE_REMOTE_ACCESS_DENIED || code == CURLE_USE_SSL_FAILED ||
+           code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_WEIRD_SERVER_REPLY;
+  }
+
+  FtpAddress address;
+  CURL* handle = nullptr;
+  bool machine = true; // MLSD, until the server says it has none
+  std::String entryPath; // the login directory's path on the server, once asked
+  char errorText[256];  // CURL_ERROR_SIZE
+};
+
+// What a download writes to, or an upload reads from, with the job whose progress it adds to.
+struct FtpTransfer
+{
+  FileJob* job = nullptr;
+  std::OutFileStream* out = nullptr;
+  FILE* in = nullptr;
+};
+
+extern "C" usize ftpAppend(char* data, usize size, usize count, void* text)
+{
+  ((std::String*)text)->append(data, size * count);
+  return size * count;
+}
+
+extern "C" usize ftpWrite(char* data, usize size, usize count, void* transfer)
+{
+  FtpTransfer& to = *(FtpTransfer*)transfer;
+  if (to.job->cancelRequested.load())
+    return 0; // curl stops the transfer
+  to.out->write(data, size * count);
+  to.job->addDone(size * count);
+  return size * count;
+}
+
+extern "C" usize ftpRead(char* data, usize size, usize count, void* transfer)
+{
+  FtpTransfer& from = *(FtpTransfer*)transfer;
+  if (from.job->cancelRequested.load())
+    return 0x10000000; // CURL_READFUNC_ABORT
+  usize read = fread(data, 1, size * count, from.in);
+  from.job->addDone(read);
+  return read;
+}
+
+// An FTP server as a panel's place. Listings are kept until a reload (Ctrl+R, the end of a job), so going
+// back up or asking what a target is costs no round trip.
+class FtpFileSystem : public FileSystem
+{
+public:
+  FtpFileSystem(FtpAddress address)
+    : address(address)
+    , place(std::filesystem::path("/") / std::toString("ftp:", address.server().substr(address.secure ? 7 : 6)))
+    , session(address)
+  {}
+
+  virtual const std::filesystem::path& root() const override { return this.place; }
+
+  virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) override
+  {
+    std::String key = inside.lexically_normal().generic_string();
+    if (key == ".")
+      key.clear();
+    if (!this.listings.contains(key))
+    {
+      std::Vector<FileEntry> listed;
+      std::String error = this.session.list(inside, listed);
+      if (!error.empty())
+        return error;
+      this.listings[key] = std::move(listed);
+    }
+    for (const FileEntry& entry : this.listings[key])
+      entries.push_back(entry);
+    return std::String();
+  }
+
+  // On a job's thread (or Space's): a session of its own, never the panel's listings.
+  virtual u64 sizeOf(const std::filesystem::path& inside) override
+  {
+    FtpSession own(this.address);
+    std::Optional<FileEntry> entry = This::find(own, inside);
+    return entry ? This::sizeWith(own, inside, *entry) : 0;
+  }
+
+  virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) override
+  {
+    FtpSession own(this.address);
+    std::Optional<FileEntry> entry = This::find(own, inside);
+    if (!entry)
+      throw std::RuntimeError(std::toString(inside.filename().string(), ": not on the server any more"));
+    This::fetchWith(own, inside, *entry, target, job);
+  }
+
+  virtual void store(const std::filesystem::path& local, const std::filesystem::path& inside, FileJob& job) override
+  {
+    FtpSession own(this.address);
+    std::Vector<FileEntry> there;
+    own.list(inside.parent_path(), there);
+    This::storeWith(own, local, inside, there, job);
+  }
+
+  virtual std::String makeDirectory(const std::filesystem::path& inside) override
+  {
+    this.refresh();
+    return this.session.makeDirectory(inside);
+  }
+
+  virtual bool exists(const std::filesystem::path& inside) override { return bool(this.entryOf(inside)); }
+
+  virtual bool isDirectory(const std::filesystem::path& inside) override
+  {
+    if (inside.empty() || inside == ".")
+      return true;
+    std::Optional<FileEntry> entry = this.entryOf(inside);
+    return entry && (entry->isDirectory || entry->isSymlink);
+  }
+
+  virtual std::String title(const std::filesystem::path& inside) const override
+  {
+    std::String text = std::toString(this.address.server(), "/");
+    std::String path = inside.lexically_normal().generic_string();
+    if (path != ".")
+      text << path;
+    return text;
+  }
+
+  virtual std::String unsupported() const override
+  {
+    return std::toString(this.address.server(), ": renaming and deleting on FTP servers come later");
+  }
+
+  virtual bool leadsOut() const override { return false; }
+  virtual bool writable() const override { return true; }
+  virtual void refresh() override { this.listings.clear(); }
+
+  // Logs in and lists the login directory: an error's text, empty when connected.
+  std::String connect()
+  {
+    std::Vector<FileEntry> entries;
+    return this.list(std::filesystem::path(), entries);
+  }
+
+private:
+  std::Optional<FileEntry> entryOf(const std::filesystem::path& inside)
+  {
+    std::Vector<FileEntry> entries;
+    if (!this.list(inside.parent_path(), entries).empty())
+      return std::Optional<FileEntry>();
+    for (FileEntry& entry : entries)
+      if (entry.name == inside.filename().string())
+        return entry;
+    return std::Optional<FileEntry>();
+  }
+
+  static std::Optional<FileEntry> find(FtpSession& session, const std::filesystem::path& inside)
+  {
+    if (inside.empty() || inside == ".")
+    {
+      FileEntry top;
+      top.isDirectory = true;
+      return top;
+    }
+    std::Vector<FileEntry> entries;
+    std::String error = session.list(inside.parent_path(), entries);
+    if (!error.empty())
+      throw std::RuntimeError(error);
+    for (FileEntry& entry : entries)
+      if (entry.name == inside.filename().string())
+        return entry;
+    return std::Optional<FileEntry>();
+  }
+
+  static u64 sizeWith(FtpSession& session, const std::filesystem::path& inside, const FileEntry& entry)
+  {
+    if (!entry.isDirectory)
+      return entry.size;
+    std::Vector<FileEntry> entries;
+    session.list(inside, entries);
+    u64 total = 0;
+    for (const FileEntry& child : entries)
+      total += This::sizeWith(session, inside / child.name, child);
+    return total;
+  }
+
+  static void fetchWith(FtpSession& session, const std::filesystem::path& inside, const FileEntry& entry,
+                        const std::filesystem::path& target, FileJob& job)
+  {
+    if (job.cancelRequested.load())
+      return;
+    std::ErrorCode ignored;
+    bool exists = std::filesystem::exists(std::filesystem::symlink_status(target, ignored));
+    if (entry.isDirectory)
+    {
+      if (exists && !std::filesystem::is_directory(target, ignored))
+      {
+        if (job.policy == ConflictPolicy::Skip)
+          return;
+        std::filesystem::remove(target);
+      }
+      std::filesystem::create_directories(target);
+      std::Vector<FileEntry> entries;
+      std::String error = session.list(inside, entries);
+      if (!error.empty())
+        throw std::RuntimeError(error);
+      for (const FileEntry& child : entries)
+        This::fetchWith(session, inside / child.name, child, target / child.name, job);
+      return;
+    }
+    if (exists)
+    {
+      if (job.policy == ConflictPolicy::Skip)
+        return job.addDone(entry.size);
+      if (std::filesystem::is_directory(std::filesystem::symlink_status(target)))
+        std::filesystem::remove_all(target);
+      else
+        std::filesystem::remove(target);
+    }
+    job.setCurrent(entry.name);
+    session.download(inside, target, job);
+  }
+
+  // there: the entries of inside's directory on the server, for the conflict policy.
+  static void storeWith(FtpSession& session, const std::filesystem::path& local, const std::filesystem::path& inside,
+                        const std::Vector<FileEntry>& there, FileJob& job)
+  {
+    if (job.cancelRequested.load())
+      return;
+    const FileEntry* existing = nullptr;
+    for (const FileEntry& entry : there)
+      if (entry.name == inside.filename().string())
+        existing = &entry;
+    if (std::filesystem::is_directory(std::filesystem::symlink_status(local)))
+    {
+      std::Vector<FileEntry> inner;
+      if (!existing)
+      {
+        std::String error = session.makeDirectory(inside);
+        if (!error.empty())
+          throw std::RuntimeError(error);
+      }
+      else
+        session.list(inside, inner);
+      for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(local))
+        This::storeWith(session, item.path(), inside / item.path().filename(), inner, job);
+      return;
+    }
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(local)))
+      return; // links, devices and pipes stay here
+    u64 size = std::filesystem::file_size(local);
+    if (existing && job.policy == ConflictPolicy::Skip)
+    {
+      job.skippedItems.store(job.skippedItems.load() + 1);
+      return job.addDone(size);
+    }
+    job.setCurrent(local.filename().string());
+    session.upload(local, inside, job);
+  }
+
+  FtpAddress address;
+  std::filesystem::path place;
+  FtpSession session; // the panel's, on the UI thread
+  std::HashMap<std::String, std::Vector<FileEntry>> listings;
+};
+
+std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, std::String& error)
+{
+  std::SharedPtr<FtpFileSystem> server = std::makeShared<FtpFileSystem>(address);
+  error = server->connect();
+  if (!error.empty())
+    return std::SharedPtr<FileSystem>();
+  return server;
+}

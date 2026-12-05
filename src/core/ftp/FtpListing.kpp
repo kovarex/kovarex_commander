@@ -1,0 +1,214 @@
+// An FTP server's directory listing as entries: MLSD's facts (RFC 3659, which most servers have), or else
+// LIST's text, in Unix `ls -l` format (nearly every server) or the DOS one (IIS). "." and ".." are left out.
+namespace FtpListing
+{
+  // The whole reply, a line per entry; machine: MLSD's, else LIST's. now: for LIST's dates without a year.
+  std::Vector<FileEntry> parse(std::StringView text, bool machine, std::SystemClock::time_point now)
+  {
+    std::Vector<FileEntry> result;
+    while (!text.empty())
+    {
+      usize end = text.find('\n');
+      std::StringView line = text.substr(0, end);
+      text = end == std::StringView::npos ? std::StringView() : text.substr(end + 1);
+      if (!line.empty() && line.back() == '\r')
+        line = line.substr(0, line.size() - 1);
+      std::Optional<FileEntry> entry = machine ? FtpListing::mlsd(line) : FtpListing::list(line, now);
+      if (entry && entry->name != "." && entry->name != "..")
+        result.push_back(std::move(*entry));
+    }
+    return result;
+  }
+
+  // "type=file;size=12;modify=20261205010203; name": facts, then a space and the name.
+  std::Optional<FileEntry> mlsd(std::StringView line)
+  {
+    usize space = line.find(' ');
+    if (space == std::StringView::npos || space + 1 >= line.size())
+      return std::Optional<FileEntry>();
+    FileEntry entry;
+    entry.name = std::String(line.substr(space + 1));
+    std::StringView facts = line.substr(0, space);
+    while (!facts.empty())
+    {
+      usize semicolon = facts.find(';');
+      std::StringView fact = facts.substr(0, semicolon);
+      facts = semicolon == std::StringView::npos ? std::StringView() : facts.substr(semicolon + 1);
+      usize equals = fact.find('=');
+      if (equals == std::StringView::npos)
+        continue;
+      std::String key = FtpListing::lower(fact.substr(0, equals));
+      std::StringView value = fact.substr(equals + 1);
+      if (key == "type")
+      {
+        std::String type = FtpListing::lower(value);
+        if (type == "cdir" || type == "pdir")
+          return std::Optional<FileEntry>();
+        entry.isDirectory = type == "dir";
+        entry.isSymlink = type.starts_with("os.unix=slink") || type.starts_with("os.unix=symlink");
+      }
+      else if (key == "size" || key == "sizd")
+        entry.size = FtpListing::number(value).valueOr(0);
+      else if (key == "modify" && value.size() >= 14)
+      {
+        std::CivilTime civil;
+        civil.year = i32(FtpListing::number(value.substr(0, 4)).valueOr(1970));
+        civil.month = i32(FtpListing::number(value.substr(4, 2)).valueOr(1));
+        civil.day = i32(FtpListing::number(value.substr(6, 2)).valueOr(1));
+        civil.hour = i32(FtpListing::number(value.substr(8, 2)).valueOr(0));
+        civil.minute = i32(FtpListing::number(value.substr(10, 2)).valueOr(0));
+        civil.second = i32(FtpListing::number(value.substr(12, 2)).valueOr(0));
+        entry.modified = FtpListing::timeOf(civil);
+      }
+      else if (key == "unix.mode")
+        entry.isExecutable = !entry.isDirectory && (FtpListing::octal(value) & 0x40) != 0;
+    }
+    if (entry.isDirectory)
+      entry.size = 0;
+    return entry;
+  }
+
+  // "drwxr-xr-x 2 user group 4096 Dec  5 01:02 name" (the group may be missing, a link's name ends with
+  // " -> target"), or DOS's "12-05-26  01:02AM  <DIR>  name".
+  std::Optional<FileEntry> list(std::StringView line, std::SystemClock::time_point now)
+  {
+    std::Vector<std::StringView> words;
+    std::Vector<usize> ends;
+    for (usize at = 0; at < line.size() && words.size() < 12;)
+    {
+      while (at < line.size() && line[at] == ' ')
+        ++at;
+      usize start = at;
+      while (at < line.size() && line[at] != ' ')
+        ++at;
+      if (at > start)
+      {
+        words.push_back(line.substr(start, at - start));
+        ends.push_back(at);
+      }
+    }
+    if (words.size() >= 4 && words[0].size() == 8 && words[0][2] == '-' && words[0][5] == '-')
+      return FtpListing::dos(line, words, ends);
+    for (usize i = 2; i + 3 < words.size(); ++i)
+    {
+      std::Optional<i32> month = FtpListing::month(words[i]);
+      std::Optional<u64> day = FtpListing::number(words[i + 1]);
+      if (!month || !day || !FtpListing::number(words[i - 1]))
+        continue;
+      FileEntry entry;
+      char type = words[0].empty() ? '-' : words[0][0];
+      entry.isDirectory = type == 'd';
+      entry.isSymlink = type == 'l';
+      entry.isExecutable = type == '-' && words[0].size() > 3 && words[0][3] == 'x';
+      entry.size = entry.isDirectory ? 0 : *FtpListing::number(words[i - 1]);
+      std::CivilTime civil;
+      civil.month = *month;
+      civil.day = i32(*day);
+      std::StringView clock = words[i + 2];
+      usize colon = clock.find(':');
+      if (colon == std::StringView::npos)
+        civil.year = i32(FtpListing::number(clock).valueOr(1970));
+      else
+      {
+        // No year: within the last six months, so this year's unless that is in the future.
+        civil.year = std::toCivilTime(now).year;
+        civil.hour = i32(FtpListing::number(clock.substr(0, colon)).valueOr(0));
+        civil.minute = i32(FtpListing::number(clock.substr(colon + 1)).valueOr(0));
+        if (FtpListing::timeOf(civil) > std::FileClock::from_sys(now + std::Hours(48)))
+          --civil.year;
+      }
+      entry.modified = FtpListing::timeOf(civil);
+      std::StringView name = line.substr(std::min(ends[i + 2] + 1, line.size()));
+      if (entry.isSymlink)
+      {
+        usize arrow = name.find(" -> ");
+        if (arrow != std::StringView::npos)
+          name = name.substr(0, arrow);
+      }
+      if (name.empty())
+        return std::Optional<FileEntry>();
+      entry.name = std::String(name);
+      return entry;
+    }
+    return std::Optional<FileEntry>();
+  }
+
+  std::Optional<FileEntry> dos(std::StringView line, const std::Vector<std::StringView>& words, const std::Vector<usize>& ends)
+  {
+    FileEntry entry;
+    entry.isDirectory = words[2] == "<DIR>";
+    if (!entry.isDirectory)
+      entry.size = FtpListing::number(words[2]).valueOr(0);
+    std::CivilTime civil;
+    civil.month = i32(FtpListing::number(words[0].substr(0, 2)).valueOr(1));
+    civil.day = i32(FtpListing::number(words[0].substr(3, 2)).valueOr(1));
+    i32 year = i32(FtpListing::number(words[0].substr(6)).valueOr(70));
+    civil.year = year < 70 ? 2000 + year : 1900 + year;
+    std::StringView time = words[1];
+    usize colon = time.find(':');
+    if (colon != std::StringView::npos && time.size() >= colon + 3)
+    {
+      civil.hour = i32(FtpListing::number(time.substr(0, colon)).valueOr(0)) % 12;
+      civil.minute = i32(FtpListing::number(time.substr(colon + 1, 2)).valueOr(0));
+      if (time.ends_with("PM") || time.ends_with("pm"))
+        civil.hour += 12;
+    }
+    entry.modified = FtpListing::timeOf(civil);
+    std::StringView name = line.substr(std::min(ends[2] + 1, line.size()));
+    while (!name.empty() && name[0] == ' ')
+      name = name.substr(1);
+    if (name.empty())
+      return std::Optional<FileEntry>();
+    entry.name = std::String(name);
+    return entry;
+  }
+
+  std::Optional<u64> number(std::StringView text)
+  {
+    if (text.empty())
+      return std::Optional<u64>();
+    u64 value = 0;
+    for (char c : text)
+    {
+      if (c < '0' || c > '9')
+        return std::Optional<u64>();
+      value = value * 10 + u64(c - '0');
+    }
+    return value;
+  }
+
+  u32 octal(std::StringView text)
+  {
+    u32 value = 0;
+    for (char c : text)
+      if (c >= '0' && c <= '7')
+        value = value * 8 + u32(c - '0');
+    return value;
+  }
+
+  std::Optional<i32> month(std::StringView word)
+  {
+    std::String text = FtpListing::lower(word);
+    const char* names[12] = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"};
+    for (i32 i = 0; i < 12; ++i)
+      if (text == names[i])
+        return i + 1;
+    return std::Optional<i32>();
+  }
+
+  std::String lower(std::StringView text)
+  {
+    std::String result;
+    for (char c : text)
+      result.push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+    return result;
+  }
+
+  // A time the server gave in UTC (MLSD's always is; LIST's is the server's local time, taken as UTC).
+  std::filesystem::file_time_type timeOf(const std::CivilTime& civil)
+  {
+    i64 seconds = std::daysFromCivil(civil.year, civil.month, civil.day) * 86400 + civil.hour * 3600 + civil.minute * 60 +
+                  civil.second;
+    return std::FileClock::from_sys(std::SystemClock::from_time_t(seconds));
+  }
+}

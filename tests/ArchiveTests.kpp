@@ -42,8 +42,8 @@ suite Archives
   {
     std::filesystem::path zip = makeZip(this.root);
     Panel panel(zip);
-    FileJob job(JobKind::Copy, std::Vector<std::filesystem::path>{zip / "docs", zip / "readme.md"}, this.root / "Beta");
-    job.from = panel.getFileSystem();
+    FileJob job(JobKind::Copy, std::Vector<std::filesystem::path>{zip / "docs", zip / "readme.md"}, this.root / "Beta",
+                ConflictPolicy::Overwrite, panel.getFileSystem());
     require(job.problem().empty(), job.problem());
     job.run([](const std::filesystem::path&) { return std::String(); });
     require(job.error().empty(), job.error());

@@ -67,12 +67,12 @@ jobs:
       - uses: ./.github/actions/install-kpp
 
       # Linux's window is GTK 4: its development files (Ubuntu 24.04 has 4.14; build.kpp names the
-      # include directories); libarchive reads archives as directories.
-      - name: GTK 4 and libarchive (Linux)
+      # include directories); libarchive reads archives as directories, libcurl is the FTP client.
+      - name: GTK 4, libarchive and libcurl (Linux)
         if: runner.os == 'Linux'
         run: |
           for attempt in 1 2 3; do
-            if timeout 600 sudo apt-get install -y -q -o Acquire::Retries=3 libgtk-4-dev libarchive-dev; then break; fi
+            if timeout 600 sudo apt-get install -y -q -o Acquire::Retries=3 libgtk-4-dev libarchive-dev libcurl4-openssl-dev; then break; fi
             [ "$attempt" -lt 3 ] || { echo "::error::apt-get failed 3 times"; exit 1; }
             sleep 20
             sudo apt-get update -q || true
