@@ -1,6 +1,6 @@
 // kovarex commander: `kovarex-commander [LEFT] [RIGHT]` opens the native window on the two directories (the
 // current one by default; a file opens its directory with the cursor on it, as a launcher's "open with" asks);
-// `--console`, or a platform without a native window yet, prints them side by side.
+// `--console`, or a platform without a native window yet, prints them side by side; `--version` prints the version.
 i32 main(i32 argc, char** argv)
 {
   std::Vector<std::String> paths;
@@ -9,6 +9,11 @@ i32 main(i32 argc, char** argv)
   for (i32 i = 1; i < argc; ++i)
   {
     std::StringView argument(argv[i]);
+    if (argument == "--version")
+    {
+      std::print(std::toString(Version::text(), "\n"));
+      return 0;
+    }
     if (argument == "--console")
       console = true;
     else if (argument == "--exit-after-first-frame")

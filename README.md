@@ -85,6 +85,7 @@ files, libarchive's and libcurl's (Arch: `gtk4`, `libarchive`, `curl`; Debian an
 kpp debug                                     # build (debug)
 kpp kovarex-commander --run [LEFT] [RIGHT]    # open the window on two directories
 kpp kovarex-commander --run --console . ..    # print them as text instead
+kpp kovarex-commander --run --version        # "kovarex commander 0.1.18 (61d126f)"
 kpp --test                                    # run the tests
 ```
 
@@ -108,6 +109,8 @@ a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or la
 Windows for every push to main and every pull request. Every green push to main publishes the packages as
 the release "kovarex commander X.Y.Z", marked Latest. The version works as kpp's (`tools/version.sh`): X.Y is
 the `VERSION` file, changed by hand to start a new version, and Z counts the commits since `VERSION` last
-changed, so the commit that changes it is X.Y.0.
+changed, so the commit that changes it is X.Y.0. The program knows it from kpp's build information:
+build.kpp names the commit that last changed `VERSION` (change it in the same commit, or the next), and CI
+checks that `kovarex-commander --version` and the window's title say what `tools/version.sh` says.
 A pull request's packages are kept as its run's artifacts for 14 days. `.github/kpp-version` is the kpp
 release CI uses; change it to move to a newer kpp.

@@ -17,7 +17,8 @@ public:
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     this.theme = std::makeUnique<GtkOmarchyTheme>();
     this.window = gtk_window_new();
-    gtk_window_set_title((GtkWindow*)this.window, "kovarex commander");
+    std::String title = std::toString("kovarex commander ", Version::number());
+    gtk_window_set_title((GtkWindow*)this.window, title.c_str());
     gtk_window_set_default_size((GtkWindow*)this.window, 1200, 800);
     this.left = std::makeUnique<GtkPanelView>(this, Side::Left);
     this.right = std::makeUnique<GtkPanelView>(this, Side::Right);

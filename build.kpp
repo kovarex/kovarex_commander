@@ -4,6 +4,9 @@
 void build(Project& project)
 {
   Executable& commander = project.executable("kovarex-commander", {"src", "tests"});
+  // The version, as tools/version.sh works it out: VERSION's MAJOR.MINOR and the commits since the commit that
+  // last changed VERSION, which is named here (change it with VERSION; CI checks that --version agrees).
+  commander.buildInfo().countSince("20b0b9e001980b9b2817fdc649cebd88dc9e97c4", 0).text("majorMinor", "VERSION");
   // GTK 4 for Linux's build only: `pkg-config --cflags-only-I gtk4` on Arch, with Debian's and Ubuntu's
   // multiarch directories beside (a directory a system does not have is skipped). The files of
   // src/platform/gtk say `requires config::platform == Platform::Linux`, so no other build reads gtk.h.

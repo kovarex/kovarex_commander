@@ -96,6 +96,12 @@ jobs:
           cp build/release/kovarex-commander README.md "dist/$name/"
           "dist/$name/kovarex-commander" --console . | tee run.txt
           grep -q README run.txt
+          # --version is kpp's build information (build.kpp names the commit that last changed VERSION): it
+          # must be the version this script worked out.
+          "dist/$name/kovarex-commander" --version | tee version.txt
+          # (A pull request's merge commit counts its branch's commits too, so only a push checks.)
+          [ "$GITHUB_EVENT_NAME" = pull_request ] || grep -qF "kovarex commander $NUMERIC (${GITHUB_SHA::7})" version.txt ||
+            { echo "::error::--version is not $NUMERIC: update the commit in build.kpp's countSince to VERSION's last change"; exit 1; }
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/$name"
 

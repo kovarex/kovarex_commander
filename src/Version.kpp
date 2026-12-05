@@ -1,0 +1,11 @@
+// The program's version, from kpp's build information (build.kpp): "0.1.18", and the commit it was built from.
+namespace Version
+{
+  std::String number() { return std::toString(buildInfo::majorMinor, ".", buildInfo::number); }
+
+  // HEAD's commit, abbreviated as git does.
+  std::String commit() { return std::String(std::StringView(buildInfo::revision).substr(0, 7)); }
+
+  // "kovarex commander 0.1.18 (61d126f)", for --version.
+  std::String text() { return std::toString("kovarex commander ", Version::number(), " (", Version::commit(), ")"); }
+}
