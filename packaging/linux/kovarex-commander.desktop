@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=kovarex commander
+GenericName=File Manager
+Comment=A Total Commander style dual-pane file manager
+Exec=kovarex-commander %F
+Icon=kovarex-commander
+Terminal=false
+Categories=Utility;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folder;manager;commander;total;
+StartupNotify=true
+StartupWMClass=kovarex-commander

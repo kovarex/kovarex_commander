@@ -6,6 +6,9 @@ requires config::platform == Platform::Linux;
 std::Optional<i32> runNativeWindow(Commander& commander, NativeWindowOptions options)
 {
   g_setenv("GSK_RENDERER", "cairo", 0);
+  // The Wayland app id, which the launcher entry (kovarex-commander.desktop) and Hyprland's rules match.
+  g_set_prgname("kovarex-commander");
+  g_set_application_name("kovarex commander");
   if (!gtk_init_check())
     return std::Optional<i32>();
   GtkCommanderWindow window(commander, options);

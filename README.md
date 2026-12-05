@@ -52,6 +52,15 @@ kpp kovarex-commander --run --console . ..    # print them as text instead
 kpp --test                                    # run the tests
 ```
 
+## Installing on Linux from a checkout
+
+`packaging/linux/install.sh` builds the release and installs it for the current user under `~/.local`: the
+program, its launcher entry (the apps menu, Walker, `gtk-launch kovarex-commander`) and its icon. On Omarchy,
+`packaging/linux/install.sh --omarchy-shortcut` also makes the file manager key, Super+Shift+F, open kovarex
+commander instead of Nautilus (a marked block in `~/.config/hypr/bindings.lua`, the file backed up first);
+`--remove-omarchy-shortcut` gives the key back, `--uninstall` removes everything. Running them again is
+harmless, so the same command sets up another machine.
+
 ## Downloads
 
 The newest build is always the [latest release](https://github.com/kovarex/kovarex_commander/releases/latest):

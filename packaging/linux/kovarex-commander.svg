@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- kovarex commander: a yellow folder with the two panels of the commander on its front. -->
+  <path d="M10 26a8 8 0 0 1 8-8h30l10 10h52a8 8 0 0 1 8 8v8H10z" fill="#e8a92e" stroke="#b07d1a" stroke-width="4"/>
+  <rect x="10" y="38" width="108" height="74" rx="8" fill="#ffd56e" stroke="#b07d1a" stroke-width="4"/>
+  <rect x="22" y="50" width="38" height="50" rx="3" fill="#fff6dc" stroke="#b07d1a" stroke-width="3"/>
+  <rect x="68" y="50" width="38" height="50" rx="3" fill="#fff6dc" stroke="#b07d1a" stroke-width="3"/>
+  <rect x="22" y="50" width="38" height="9" fill="#2f6fd6"/>
+  <g stroke="#b07d1a" stroke-width="3" stroke-linecap="round">
+    <path d="M28 68h26M28 77h20M28 86h24M74 68h26M74 77h18M74 86h22"/>
+  </g>
+</svg>

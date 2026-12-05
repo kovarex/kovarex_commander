@@ -1,5 +1,5 @@
 # The Arch Linux package (pacman), built by ci.yml's pacman job from the program its linux job built:
-#   cp <kovarex-commander> <README.md> . && PKGVER=<version> makepkg
+#   cp <kovarex-commander> <README.md> ../linux/kovarex-commander.{desktop,svg} . && PKGVER=<version> makepkg
 # ci.yml publishes it in the pacman repository "kovarex-commander" (README.md, "Arch Linux"), so that
 # pacman -Syu updates it with the rest of the system.
 pkgname=kovarex-commander
@@ -9,13 +9,15 @@ pkgdesc='A Total Commander style dual-pane file manager, written in kpp'
 arch=('x86_64')
 url='https://github.com/kovarex/kovarex_commander'
 license=('custom')
-depends=('glibc' 'gcc-libs')
-source=('kovarex-commander' 'README.md')
-sha256sums=('SKIP' 'SKIP')
+depends=('glibc' 'gcc-libs' 'gtk4')
+source=('kovarex-commander' 'README.md' 'kovarex-commander.desktop' 'kovarex-commander.svg')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
 options=('!strip' '!debug')
 
 package()
 {
   install -Dm755 kovarex-commander "$pkgdir/usr/bin/kovarex-commander"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 kovarex-commander.desktop "$pkgdir/usr/share/applications/kovarex-commander.desktop"
+  install -Dm644 kovarex-commander.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/kovarex-commander.svg"
 }

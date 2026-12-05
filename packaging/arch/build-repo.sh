@@ -8,7 +8,7 @@ set -euo pipefail
 version=$1 binary=$2 readme=$3 out=$4
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
-cp "$here/PKGBUILD" "$binary" "$readme" "$work/"
+cp "$here/PKGBUILD" "$binary" "$readme" "$here/../linux/kovarex-commander.desktop" "$here/../linux/kovarex-commander.svg" "$work/"
 chmod 755 "$work/kovarex-commander"
 # makepkg refuses to run as root.
 id builder >/dev/null 2>&1 || useradd -m builder

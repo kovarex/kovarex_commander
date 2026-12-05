@@ -1,5 +1,6 @@
 // kovarex commander: `kovarex-commander [LEFT] [RIGHT]` opens the native window on the two directories (the
-// current one by default); `--console`, or a platform without a native window yet, prints them side by side.
+// current one by default; a file opens its directory with the cursor on it, as a launcher's "open with" asks);
+// `--console`, or a platform without a native window yet, prints them side by side.
 i32 main(i32 argc, char** argv)
 {
   std::Vector<std::String> paths;
@@ -18,6 +19,13 @@ i32 main(i32 argc, char** argv)
   std::filesystem::path left = paths.size() > 0 ? std::filesystem::path(paths[0]) : std::filesystem::current_path();
   std::filesystem::path right = paths.size() > 1 ? std::filesystem::path(paths[1]) : left;
   Commander commander(left, right);
+  for (Side side : Side::values)
+    if (paths.size() > usize(side) && std::filesystem::is_regular_file(std::filesystem::path(paths[usize(side)])))
+    {
+      std::filesystem::path file = std::filesystem::absolute(std::filesystem::path(paths[usize(side)]));
+      commander.panel(side).load(file.parent_path());
+      commander.panel(side).moveCursorTo(file.filename().string());
+    }
   if (!console)
     if (std::Optional<i32> exitCode = runNativeWindow(commander, options))
       return *exitCode;
