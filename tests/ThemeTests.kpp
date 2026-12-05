@@ -1,0 +1,25 @@
+suite Theme
+{
+  test ParsesOmarchyColors
+  {
+    std::Optional<ThemeColors> colors = ThemeColors::parse("mode = \"light\"\n\naccent = \"#1e66f5\"\nbackground = \"#eff1f5\"\n"
+                                                           "foreground = \"#4c4f69\"\nred = \"#d20f39\"\n");
+    require(colors);
+    check(!colors->dark);
+    check(colors->accent == "#1e66f5");
+    check(colors->background == "#eff1f5");
+    check(colors->darkBackground == "#eff1f5");
+    check(colors->selection == "#eff1f5");
+    check(colors->red == "#d20f39");
+  }
+
+  test RejectsAnythingButColours
+  {
+    check(!ThemeColors::parse("accent = \"#123456\"\n"));
+    std::Optional<ThemeColors> colors = ThemeColors::parse("background = \"#000000\"\nforeground = \"#ffffff\"\n"
+                                                           "accent = \"red; } * { color: blue\"\n");
+    require(colors);
+    check(colors->dark);
+    check(colors->accent == "#ffffff");
+  }
+}

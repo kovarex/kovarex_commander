@@ -15,6 +15,7 @@ public:
     gtk_css_provider_load_from_string(css, This::CSS);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), (GtkStyleProvider*)css,
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    this.theme = std::makeUnique<GtkOmarchyTheme>();
     this.window = gtk_window_new();
     gtk_window_set_title((GtkWindow*)this.window, "kovarex commander");
     gtk_window_set_default_size((GtkWindow*)this.window, 1200, 800);
@@ -218,6 +219,7 @@ private:
                            ".kc-marked { color: #e01b24; font-weight: bold; }\n";
 
   NativeWindowOptions options;
+  std::UniquePtr<GtkOmarchyTheme> theme;
   GtkWidget* window = nullptr;
   GtkWidget* status = nullptr;
   std::UniquePtr<GtkPanelView> left;

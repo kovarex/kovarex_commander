@@ -1,0 +1,76 @@
+requires config::platform == Platform::Linux;
+
+// The window follows Omarchy's theme. `omarchy theme set` copies the theme to
+// ~/.local/state/omarchy/current/theme, whose colors.toml is its palette, writes current/theme.generation
+// after every switch, and sets GNOME's color-scheme, gtk-theme (Adwaita or Adwaita-dark) and icon-theme,
+// which GTK follows by itself, file icons included (setting GTK's dark preference here too would restyle the
+// window once more: 12 ms before the first frame). The palette is read here (a small file: well under a
+// millisecond) into CSS above the window's own, and read again when theme.generation changes, so a switch
+// recolours the open window. Without Omarchy, GTK's theme alone. KOVAREX_COMMANDER_THEME_DIR names another
+// directory laid out as current/, for trying themes without switching the desktop's.
+class GtkOmarchyTheme
+{
+public:
+  GtkOmarchyTheme()
+  {
+    const char* directory = g_getenv("KOVAREX_COMMANDER_THEME_DIR");
+    this.directory = directory ? std::String(directory) : std::toString(g_get_home_dir(), "/.local/state/omarchy/current");
+    this.css = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), (GtkStyleProvider*)this.css,
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    this.load();
+    std::String generation = std::toString(this.directory, "/theme.generation");
+    GFile* file = g_file_new_for_path(generation.c_str());
+    this.monitor = g_file_monitor_file(file, G_FILE_MONITOR_NONE, nullptr, nullptr);
+    g_object_unref(file);
+    if (this.monitor)
+      gtkConnect(this.monitor, "changed", (GCallback)gtkThemeChanged, &this);
+  }
+
+  // A switch writes theme.generation once the new theme is in place: its last change reloads the palette.
+  void changed(GFileMonitorEvent event)
+  {
+    if (event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT || event == G_FILE_MONITOR_EVENT_CREATED)
+      this.load();
+  }
+
+private:
+  void load()
+  {
+    std::String path = std::toString(this.directory, "/theme/colors.toml");
+    gchar* text = nullptr;
+    gsize length = 0;
+    std::Optional<ThemeColors> colors;
+    if (g_file_get_contents(path.c_str(), &text, &length, nullptr))
+    {
+      colors = ThemeColors::parse(std::StringView(text, length));
+      g_free(text);
+    }
+    if (!colors)
+      return gtk_css_provider_load_from_string(this.css, "");
+    std::String css = This::cssOf(*colors);
+    gtk_css_provider_load_from_string(this.css, css.c_str());
+  }
+
+  // The panels in the palette: the background and text, the bars and headers a shade darker, the active
+  // panel's path and cursor in the accent, the other cursor in the selection colour, marked entries red.
+  static std::String cssOf(const ThemeColors& colors)
+  {
+    std::String css;
+    css << "window, .kc-panel columnview, .kc-panel columnview > listview { background-color: " << colors.background
+        << "; color: " << colors.foreground << "; }\n";
+    css << ".kc-panel columnview > header > button { background: " << colors.darkBackground << "; color: "
+        << colors.foreground << "; }\n";
+    css << ".kc-path, .kc-status { background: " << colors.darkBackground << "; color: " << colors.foreground << "; }\n";
+    css << ".kc-panel.kc-active .kc-path, .kc-panel.kc-active columnview > listview > row:selected { background: "
+        << colors.accent << "; color: " << colors.background << "; }\n";
+    css << ".kc-panel:not(.kc-active) columnview > listview > row:selected { background: " << colors.selection
+        << "; color: " << colors.foreground << "; }\n";
+    css << ".kc-marked { color: " << colors.red << "; }\n";
+    return css;
+  }
+
+  std::String directory;
+  GtkCssProvider* css = nullptr;
+  GFileMonitor* monitor = nullptr;
+};

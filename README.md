@@ -31,6 +31,10 @@ on a file opens it with the application the system associates with its type (xdg
 `xdg-mime default sabaki.desktop application/x-go-sgf` makes Enter on an .sgf open Sabaki); an executable
 program or script runs.
 
+On Omarchy the window follows the current theme: its palette (`~/.local/state/omarchy/current/theme/colors.toml`)
+colours the panels, the cursor and marked entries, GTK follows the theme's light or dark mode and icon theme,
+and `omarchy theme set` recolours an open window. Directories are yellow folders whatever the theme.
+
 Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory or file, Backspace goes up; Tab
 switches panels; Insert marks an entry (red) and moves down; Ctrl+R reloads; F10 or Ctrl+Q quits. Clicking a
 column header sorts by it, a double click opens.

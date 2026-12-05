@@ -41,3 +41,8 @@ extern "C" gboolean gtkWindowTick(GtkWidget*, GdkFrameClock*, gpointer window)
 {
   return ((GtkCommanderWindow*)window)->tick() ? 1 : 0;
 }
+
+extern "C" void gtkThemeChanged(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent event, gpointer theme)
+{
+  ((GtkOmarchyTheme*)theme)->changed(event);
+}

@@ -1,0 +1,82 @@
+// A desktop theme's palette, as Omarchy's colors.toml gives it (`background = "#1a1b26"`): what the window
+// paints its panels with. Only "#rrggbb" values are taken, so nothing but a colour reaches the window's CSS.
+struct ThemeColors
+{
+  // The palette in the text, or nothing without a background and a foreground. A missing accent, selection or
+  // red falls back to a colour of the theme that is there.
+  static std::Optional<ThemeColors> parse(std::StringView text)
+  {
+    ThemeColors colors;
+    while (!text.empty())
+    {
+      usize end = text.find('\n');
+      std::StringView line = text.substr(0, end);
+      text = end == std::StringView::npos ? std::StringView() : text.substr(end + 1);
+      usize equals = line.find('=');
+      if (equals == std::StringView::npos)
+        continue;
+      std::StringView key = ThemeColors::trim(line.substr(0, equals));
+      std::StringView value = ThemeColors::trim(line.substr(equals + 1));
+      if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+        value = value.substr(1, value.size() - 2);
+      if (key == "mode")
+        colors.dark = value != "light";
+      else if (ThemeColors::isColor(value))
+        colors.set(key, value);
+    }
+    if (colors.background.empty() || colors.foreground.empty())
+      return std::Optional<ThemeColors>();
+    if (colors.darkBackground.empty())
+      colors.darkBackground = colors.background;
+    if (colors.accent.empty())
+      colors.accent = colors.foreground;
+    if (colors.selection.empty())
+      colors.selection = colors.darkBackground;
+    if (colors.red.empty())
+      colors.red = "#e01b24";
+    return colors;
+  }
+
+  static bool isColor(std::StringView value)
+  {
+    if (value.size() != 7 || value[0] != '#')
+      return false;
+    for (char c : value.substr(1))
+      if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'))
+        return false;
+    return true;
+  }
+
+  static std::StringView trim(std::StringView text)
+  {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+      text = text.substr(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r'))
+      text = text.substr(0, text.size() - 1);
+    return text;
+  }
+
+  void set(std::StringView key, std::StringView value)
+  {
+    if (key == "background")
+      this.background = value;
+    else if (key == "foreground")
+      this.foreground = value;
+    else if (key == "dark_background")
+      this.darkBackground = value;
+    else if (key == "accent")
+      this.accent = value;
+    else if (key == "selection")
+      this.selection = value;
+    else if (key == "red")
+      this.red = value;
+  }
+
+  bool dark = true;
+  std::String background;
+  std::String foreground;
+  std::String darkBackground; // the path and status bars, the headers
+  std::String accent;         // the active panel's path and cursor
+  std::String selection;      // the other panel's cursor
+  std::String red;            // marked entries
+};
