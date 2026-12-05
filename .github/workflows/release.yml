@@ -1,0 +1,123 @@
+# Publishes a GitHub release with downloadable packages when a version tag is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# makes the release "kovarex commander 0.1.0" (notes generated from the merged pull requests) with
+#   kovarex-commander-0.1.0-linux-x86_64.tar.gz   the program and README, unpack anywhere
+#   kovarex-commander-0.1.0-windows-x64.zip       the same for Windows
+#   kovarex-commander-0.1.0-setup.exe             the Windows installer (installer/kovarex-commander.iss)
+# Each package is built and tested (kpp --test) on its own OS first; a red test publishes nothing.
+# Run by hand (Actions > release > Run workflow), or by a pull request that changes the packaging, it
+# builds the packages as the run's artifacts and publishes nothing: a dry run.
+# The Linux build is made on Ubuntu 24.04 and needs glibc 2.39 or later (Ubuntu 24.04, Debian 13,
+# Fedora 40, Arch).
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  # A pull request that changes the packaging dry-runs it.
+  pull_request:
+    paths: ['.github/workflows/release.yml', '.github/actions/install-kpp/**', 'installer/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  package:
+    name: package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: windows-2022 }
+    steps:
+      - uses: actions/checkout@v4
+
+      # A tag v1.2.3 is version 1.2.3; a run by hand is dev-<commit>. NUMERIC is the installer's
+      # file version: the leading digits of the version, 0.0.0 for a dev build.
+      - name: Version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then version="${GITHUB_REF_NAME#v}"; else version="dev-${GITHUB_SHA::8}"; fi
+          numeric=$(echo "$version" | grep -oE '^[0-9]+(\.[0-9]+){0,3}' || true)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NUMERIC=${numeric:-0.0.0}" >> "$GITHUB_ENV"
+          echo "version $version (file version ${numeric:-0.0.0})"
+
+      - uses: ./.github/actions/install-kpp
+
+      - name: Tests
+        shell: bash
+        run: kpp --test
+
+      - name: Release build
+        shell: bash
+        run: kpp release
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name="kovarex-commander-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp build/release/kovarex-commander README.md "dist/$name/"
+          "dist/$name/kovarex-commander" . > /dev/null
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "kovarex-commander-$env:VERSION-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item build\release\kovarex-commander.exe, README.md $stage
+          & "$stage\kovarex-commander.exe" . | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "kovarex-commander.exe exited with $LASTEXITCODE" }
+          Compress-Archive -Path $stage -DestinationPath "dist\$name.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'choco install innosetup failed' }
+          }
+          & $iscc /Q "/DVersion=$env:VERSION" "/DNumericVersion=$env:NUMERIC" "/DSource=$((Resolve-Path $stage).Path)" "/O$((Resolve-Path dist).Path)" installer\kovarex-commander.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.name }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          version="${GITHUB_REF_NAME#v}"
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "kovarex commander $version" --generate-notes --verify-tag $prerelease

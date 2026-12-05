@@ -1,0 +1,61 @@
+# Builds kovarex commander and runs its tests (kpp --test) on Linux and Windows, for every push to
+# main and every pull request. Each run also builds the release configuration and keeps it as the
+# run's artifact (14 days), so any green commit can be downloaded from its run page.
+# Releases with packages are release.yml's job.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request's newer push cancels its older run; pushes to main each finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04, exe: kovarex-commander }
+          - { name: windows, os: windows-2022, exe: kovarex-commander.exe }
+          # macOS: kpp has a macos-arm64 release; add { name: macos, os: macos-15, ... } and its
+          # download in install-kpp once the AppKit layer exists.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/install-kpp
+
+      - name: Tests
+        shell: bash
+        run: kpp --test
+
+      - name: Release build
+        shell: bash
+        run: |
+          kpp release
+          test -f "build/release/${{ matrix.exe }}"
+
+      # The program runs and shows the checkout's directory.
+      - name: Smoke run
+        shell: bash
+        run: |
+          "build/release/${{ matrix.exe }}" . | tee run.txt
+          grep -q "README" run.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kovarex-commander-${{ matrix.name }}
+          path: build/release/${{ matrix.exe }}
+          retention-days: 14
+          if-no-files-found: error
