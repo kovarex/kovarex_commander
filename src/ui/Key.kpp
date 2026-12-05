@@ -12,5 +12,13 @@ enum class Key : u8
   Tab,
   Insert,
   Reload,
-  Quit
+  Quit,
+  View,      // F3
+  Edit,      // F4
+  Copy,      // F5
+  Move,      // F6
+  Rename,    // Shift+F6
+  NewFolder, // F7
+  Trash,     // F8, Delete
+  Delete     // Shift+F8, Shift+Delete: for good
 };

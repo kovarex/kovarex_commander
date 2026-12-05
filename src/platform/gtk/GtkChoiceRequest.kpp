@@ -1,0 +1,8 @@
+requires config::platform == Platform::Linux;
+
+// What a GtkAlertDialog's answer goes to: the callback, and how many choices come before Cancel.
+struct GtkChoiceRequest
+{
+  std::Function<void(usize)> chosen;
+  usize count = 0;
+};

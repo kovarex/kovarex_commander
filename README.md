@@ -39,6 +39,14 @@ Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory
 switches panels; Insert marks an entry (red) and moves down; Ctrl+R reloads; F10 or Ctrl+Q quits. Clicking a
 column header sorts by it, a double click opens.
 
+The F-key bar under the panels, also clickable: F3 opens the file with its application, F4 in the text editor
+(text/plain's application); F5 copies and F6 moves the marked entries (or the one under the cursor) to the other
+panel's directory, asking for the target first (editable: another directory, or a new name for a single entry)
+and then whether to overwrite or skip targets that exist; Shift+F6 renames in place; F7 makes a directory; F8
+or Delete moves to the desktop's trash, Shift+F8 or Shift+Delete deletes for good, each after a question. A
+copy, move or delete runs on a worker thread: the window stays responsive, a job longer than 300 ms shows its
+progress with Cancel, and both panels reload when it ends.
+
 ## Building
 
 Install [kpp](https://github.com/kovarex/kpp/releases) (on Linux it needs clang 19 or later and lld:

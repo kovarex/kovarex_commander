@@ -1,0 +1,66 @@
+requires config::platform == Platform::Linux;
+
+// A small modal window asking for a line of text (F5's target, a new name, a new folder): the text, OK and
+// Cancel. Enter accepts, Escape cancels. It deletes itself when closed.
+class GtkTextRequest
+{
+public:
+  GtkTextRequest(GtkWindow* parent, std::StringView title, std::StringView initial, std::Function<void(std::String)> accept)
+    : accept(std::move(accept))
+  {
+    std::String titleText(title);
+    std::String initialText(initial);
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_title((GtkWindow*)this.dialog, titleText.c_str());
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 520, -1);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "kc-dialog");
+    GtkWidget* label = gtk_label_new(titleText.c_str());
+    gtk_label_set_xalign((GtkLabel*)label, 0);
+    gtk_box_append((GtkBox*)box, label);
+    this.entry = gtk_entry_new();
+    gtk_editable_set_text((GtkEditable*)this.entry, initialText.c_str());
+    gtk_box_append((GtkBox*)box, this.entry);
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget* ok = gtk_button_new_with_label("OK");
+    gtk_widget_add_css_class(ok, "suggested-action");
+    gtk_box_append((GtkBox*)buttons, cancel);
+    gtk_box_append((GtkBox*)buttons, ok);
+    gtk_box_append((GtkBox*)box, buttons);
+    gtk_window_set_child((GtkWindow*)this.dialog, box);
+    gtkConnect(this.entry, "activate", (GCallback)gtkTextRequestAccept, &this);
+    gtkConnect(ok, "clicked", (GCallback)gtkTextRequestAccept, &this);
+    gtkConnect(cancel, "clicked", (GCallback)gtkTextRequestCancel, &this);
+    gtkConnect(this.dialog, "destroy", (GCallback)gtkTextRequestDestroyed, &this);
+    GtkEventController* shortcuts = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut((GtkShortcutController*)shortcuts,
+                                         gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, (GdkModifierType)0),
+                                                          gtk_named_action_new("window.close")));
+    gtk_widget_add_controller(this.dialog, shortcuts);
+    gtk_window_present((GtkWindow*)this.dialog);
+    // A name is selected without its extension, as Total Commander does when renaming.
+    usize dot = initialText.rfind('.');
+    i32 end = dot == std::String::npos || dot == 0 ? -1 : i32(g_utf8_strlen(initialText.c_str(), i64(dot)));
+    gtk_editable_select_region((GtkEditable*)this.entry, 0, end);
+  }
+
+  void accepted()
+  {
+    std::String text(gtk_editable_get_text((GtkEditable*)this.entry));
+    std::Function<void(std::String)> callback = this.accept;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(text);
+  }
+
+  void cancelled() { gtk_window_destroy((GtkWindow*)this.dialog); }
+  void destroyed() { delete &this; }
+
+private:
+  std::Function<void(std::String)> accept;
+  GtkWidget* dialog = nullptr;
+  GtkWidget* entry = nullptr;
+};

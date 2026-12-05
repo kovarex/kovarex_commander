@@ -1,0 +1,8 @@
+// What a file job does with its sources.
+enum class JobKind : u8
+{
+  Copy,
+  Move,
+  Trash,  // to the desktop's trash (the platform's)
+  Delete  // for good
+};

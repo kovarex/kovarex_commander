@@ -1,0 +1,85 @@
+// Copies, moves and deletes on the temporary trees, run on the test's own thread.
+using Paths = std::Vector<std::filesystem::path>;
+
+suite FileJobs
+{
+  test CopiesFilesAndDirectoriesIntoATarget : TemporaryTree
+  {
+    std::filesystem::create_directory(this.root / "target");
+    FileJob job(JobKind::Copy, Paths{this.root / "alpha", this.root / "zeta.txt"}, this.root / "target");
+    require(job.problem().empty());
+    require(job.conflicts().empty());
+    job.run(noTrash);
+    require(job.error().empty(), job.error());
+    check(std::filesystem::file_size(this.root / "target" / "zeta.txt") == 7);
+    check(std::filesystem::exists(this.root / "target" / "alpha" / "inner.txt"));
+    check(std::filesystem::exists(this.root / "alpha" / "inner.txt"));
+    check(job.totalBytes.load() == 8 && job.doneBytes.load() == 8 && job.doneItems.load() == 2);
+  }
+
+  test ConflictsSkipOrOverwrite : TemporaryTree
+  {
+    std::filesystem::create_directory(this.root / "target");
+    TemporaryTree::write(this.root / "target" / "zeta.txt", "old");
+    Paths sources{this.root / "zeta.txt", this.root / "banana.c"};
+    FileJob skip(JobKind::Copy, sources, this.root / "target", ConflictPolicy::Skip);
+    require(skip.conflicts().size() == 1);
+    skip.run(noTrash);
+    check(std::filesystem::file_size(this.root / "target" / "zeta.txt") == 3);
+    check(std::filesystem::exists(this.root / "target" / "banana.c"));
+    FileJob overwrite(JobKind::Copy, Paths{this.root / "zeta.txt"}, this.root / "target", ConflictPolicy::Overwrite);
+    overwrite.run(noTrash);
+    check(std::filesystem::file_size(this.root / "target" / "zeta.txt") == 7);
+  }
+
+  test MoveRenamesASingleSource : TemporaryTree
+  {
+    FileJob job(JobKind::Move, Paths{this.root / "zeta.txt"}, this.root / "omega.txt");
+    job.run(noTrash);
+    require(job.error().empty(), job.error());
+    check(!std::filesystem::exists(this.root / "zeta.txt"));
+    check(std::filesystem::file_size(this.root / "omega.txt") == 7);
+  }
+
+  test MoveMergesIntoAnExistingDirectory : TemporaryTree
+  {
+    std::filesystem::create_directories(this.root / "target" / "alpha");
+    TemporaryTree::write(this.root / "target" / "alpha" / "other.txt", "o");
+    FileJob job(JobKind::Move, Paths{this.root / "alpha"}, this.root / "target");
+    require(job.conflicts().size() == 1);
+    job.run(noTrash);
+    require(job.error().empty(), job.error());
+    check(!std::filesystem::exists(this.root / "alpha"));
+    check(std::filesystem::exists(this.root / "target" / "alpha" / "inner.txt"));
+    check(std::filesystem::exists(this.root / "target" / "alpha" / "other.txt"));
+  }
+
+  test RefusesADirectoryIntoItself : TemporaryTree
+  {
+    FileJob into(JobKind::Copy, Paths{this.root / "alpha"}, this.root / "alpha");
+    check(!into.problem().empty());
+    FileJob onto(JobKind::Copy, Paths{this.root / "zeta.txt"}, this.root);
+    check(!onto.problem().empty());
+  }
+
+  test DeletesAndTrashes : TemporaryTree
+  {
+    FileJob remove(JobKind::Delete, Paths{this.root / "alpha", this.root / "zeta.txt"}, std::filesystem::path());
+    remove.run(noTrash);
+    check(!std::filesystem::exists(this.root / "alpha") && !std::filesystem::exists(this.root / "zeta.txt"));
+    std::Vector<std::String> trashed;
+    FileJob trash(JobKind::Trash, Paths{this.root / "banana.c"}, std::filesystem::path());
+    trash.run([&trashed](const std::filesystem::path& path)
+    {
+      trashed.push_back(path.filename().string());
+      return std::String();
+    });
+    check(trashed == std::Vector<std::String>{"banana.c"});
+    FileJob failing(JobKind::Trash, Paths{this.root / "Apple.md"}, std::filesystem::path());
+    failing.run([](const std::filesystem::path&) { return std::String("no trash here"); });
+    check(failing.error() == "no trash here");
+    check(failing.finished.load());
+  }
+
+  std::String noTrash(const std::filesystem::path&) { return std::String("no trash in tests"); }
+}

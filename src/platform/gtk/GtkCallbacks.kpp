@@ -46,3 +46,27 @@ extern "C" void gtkThemeChanged(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent
 {
   ((GtkOmarchyTheme*)theme)->changed(event);
 }
+
+extern "C" void gtkTextRequestAccept(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->accepted(); }
+extern "C" void gtkTextRequestCancel(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->cancelled(); }
+extern "C" void gtkTextRequestDestroyed(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->destroyed(); }
+extern "C" gboolean gtkJobRunPoll(gpointer run) { return ((GtkJobRun*)run)->poll() ? 1 : 0; }
+extern "C" void gtkJobRunCancel(GtkWidget*, gpointer run) { ((GtkJobRun*)run)->cancel(); }
+
+// A choice of a GtkAlertDialog: the index of the button, or Cancel (the last) and a dismissed dialog.
+extern "C" void gtkChoiceAnswered(GObject* dialog, GAsyncResult* result, gpointer request)
+{
+  GtkChoiceRequest* choice = (GtkChoiceRequest*)request;
+  i32 index = gtk_alert_dialog_choose_finish((GtkAlertDialog*)dialog, result, nullptr);
+  if (index >= 0 && usize(index) < choice->count)
+    choice->chosen(usize(index));
+  g_object_unref(dialog);
+  delete choice;
+}
+
+// An F-key bar button: the key it stands for.
+extern "C" void gtkFunctionKeyClicked(GtkWidget*, gpointer button)
+{
+  GtkFunctionKey* key = (GtkFunctionKey*)button;
+  key->window->pressFunctionKey(key->key);
+}

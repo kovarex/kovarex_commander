@@ -33,6 +33,7 @@ public:
     GtkWidget* layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append((GtkBox*)layout, panels);
     gtk_box_append((GtkBox*)layout, this.status);
+    gtk_box_append((GtkBox*)layout, this.functionKeyBar());
     gtk_window_set_child((GtkWindow*)this.window, layout);
 
     GtkEventController* keys = gtk_event_controller_key_new();
@@ -79,6 +80,35 @@ public:
     std::String copy(text);
     gtk_label_set_text((GtkLabel*)this.status, copy.c_str());
   }
+
+  virtual void askText(std::StringView title, std::StringView initial, std::Function<void(std::String)> accept) override
+  {
+    new GtkTextRequest((GtkWindow*)this.window, title, initial, std::move(accept));
+  }
+
+  // GTK's own question dialog, its last button Cancel.
+  virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
+  {
+    std::String text(question);
+    GtkAlertDialog* dialog = gtk_alert_dialog_new("%s", text.c_str());
+    std::Vector<const char*> labels;
+    for (const std::String& choice : choices)
+      labels.push_back(choice.c_str());
+    labels.push_back("Cancel");
+    labels.push_back(nullptr);
+    gtk_alert_dialog_set_buttons(dialog, labels.data());
+    gtk_alert_dialog_set_cancel_button(dialog, i32(choices.size()));
+    gtk_alert_dialog_set_default_button(dialog, 0);
+    GtkChoiceRequest* request = new GtkChoiceRequest(std::move(chosen), choices.size());
+    gtk_alert_dialog_choose(dialog, (GtkWindow*)this.window, nullptr, gtkChoiceAnswered, request);
+  }
+
+  virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
+  {
+    new GtkJobRun((GtkWindow*)this.window, job, std::move(finished));
+  }
+
+  void pressFunctionKey(Key key) { this.controller.handleKey(key); }
 
   // A program (an executable file whose type can be one: not a text file with its x bit on a FAT disk) runs
   // in its directory; any other file opens with its type's default application (xdg-mime's associations,
@@ -130,7 +160,10 @@ public:
   {
     if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)
       return false;
-    std::Optional<Key> key = (state & GDK_CONTROL_MASK) != 0 ? This::controlKey(keyValue) : This::plainKey(keyValue);
+    std::Optional<Key> key = (state & GDK_CONTROL_MASK) != 0 ? This::controlKey(keyValue) :
+                             (state & GDK_SHIFT_MASK) != 0 ? This::shiftKey(keyValue) : std::Optional<Key>();
+    if (!key && (state & GDK_CONTROL_MASK) == 0)
+      key = This::plainKey(keyValue);
     return key && this.controller.handleKey(*key);
   }
 
@@ -190,10 +223,54 @@ private:
         return Key::Tab;
       case GDK_KEY_Insert, GDK_KEY_KP_Insert:
         return Key::Insert;
+      case GDK_KEY_F3:
+        return Key::View;
+      case GDK_KEY_F4:
+        return Key::Edit;
+      case GDK_KEY_F5:
+        return Key::Copy;
+      case GDK_KEY_F6:
+        return Key::Move;
+      case GDK_KEY_F7:
+        return Key::NewFolder;
+      case GDK_KEY_F8, GDK_KEY_Delete, GDK_KEY_KP_Delete:
+        return Key::Trash;
       case GDK_KEY_F10:
         return Key::Quit;
     }
     return std::Optional<Key>();
+  }
+
+  static std::Optional<Key> shiftKey(u32 keyValue)
+  {
+    switch (keyValue)
+    {
+      case GDK_KEY_F6:
+        return Key::Rename;
+      case GDK_KEY_F8, GDK_KEY_Delete, GDK_KEY_KP_Delete:
+        return Key::Delete;
+    }
+    return std::Optional<Key>();
+  }
+
+  // Total Commander's bar of function keys under the panels: each button presses its key.
+  GtkWidget* functionKeyBar()
+  {
+    GtkWidget* bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_box_set_homogeneous((GtkBox*)bar, 1);
+    gtk_widget_add_css_class(bar, "kc-function-keys");
+    const char* labels[7] = {"F3 View", "F4 Edit", "F5 Copy", "F6 Move", "F7 NewFolder", "F8 Delete", "F10 Quit"};
+    Key keys[7] = {Key::View, Key::Edit, Key::Copy, Key::Move, Key::NewFolder, Key::Trash, Key::Quit};
+    for (usize i = 0; i < 7; ++i)
+    {
+      GtkWidget* button = gtk_button_new_with_label(labels[i]);
+      gtk_widget_set_focusable(button, 0);
+      gtk_widget_add_css_class(button, "flat");
+      GtkFunctionKey& key = this.functionKeys.emplace_back(&this, keys[i]);
+      gtkConnect(button, "clicked", (GCallback)gtkFunctionKeyClicked, &key);
+      gtk_box_append((GtkBox*)bar, button);
+    }
+    return bar;
   }
 
   static std::Optional<Key> controlKey(u32 keyValue)
@@ -211,6 +288,8 @@ private:
   // Compact rows as Total Commander's; the active panel's path in the theme's selection colours, the other
   // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
   static const char* CSS = ".kc-path, .kc-status { padding: 3px 6px; }\n"
+                           ".kc-dialog { margin: 14px; }\n"
+                           ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"
                            " color: @theme_selected_fg_color; }\n"
@@ -222,6 +301,7 @@ private:
   std::UniquePtr<GtkOmarchyTheme> theme;
   GtkWidget* window = nullptr;
   GtkWidget* status = nullptr;
+  std::Deque<GtkFunctionKey> functionKeys; // the bar's buttons point at these
   std::UniquePtr<GtkPanelView> left;
   std::UniquePtr<GtkPanelView> right;
   GMainLoop* loop = nullptr;

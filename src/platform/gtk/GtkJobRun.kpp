@@ -1,0 +1,99 @@
+requires config::platform == Platform::Linux;
+
+// A file job on its worker thread. The UI thread looks at it every 50 ms; a job still running after 300 ms
+// gets a progress window (the name being worked on, the bytes done, Cancel), so a small copy flashes nothing.
+// When the job is finished, the thread is joined, finished runs and this deletes itself.
+class GtkJobRun
+{
+public:
+  GtkJobRun(GtkWindow* parent, std::SharedPtr<FileJob> job, std::Function<void()> finished)
+    : parent(parent)
+    , job(job)
+    , finished(std::move(finished))
+  {
+    FileJob* running = &*job;
+    this.thread = std::Thread([running]() { running->run(gtkTrash); });
+    this.started = g_get_monotonic_time();
+    g_timeout_add(50, gtkJobRunPoll, &this);
+  }
+
+  // The UI thread's look at the job: true while it runs.
+  bool poll()
+  {
+    if (this.job->finished.load())
+    {
+      this.thread.join();
+      if (this.dialog)
+        gtk_window_destroy((GtkWindow*)this.dialog);
+      this.finished();
+      delete &this;
+      return false;
+    }
+    if (!this.dialog && g_get_monotonic_time() - this.started > 300000)
+      this.showDialog();
+    if (this.dialog)
+    {
+      u64 total = this.job->totalBytes.load();
+      u64 done = this.job->doneBytes.load();
+      if (total > 0)
+        gtk_progress_bar_set_fraction((GtkProgressBar*)this.bar, f64(done) / f64(total));
+      else
+        gtk_progress_bar_pulse((GtkProgressBar*)this.bar);
+      std::String text = std::toString(this.job->current(), "  (", Format::size(done), " of ", Format::size(total), " bytes)");
+      gtk_label_set_text((GtkLabel*)this.label, text.c_str());
+    }
+    return true;
+  }
+
+  void cancel() { this.job->cancelRequested.store(true); }
+
+private:
+  void showDialog()
+  {
+    const char* titles[4] = {"Copying", "Moving", "Moving to the trash", "Deleting"};
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, this.parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_deletable((GtkWindow*)this.dialog, 0);
+    gtk_window_set_title((GtkWindow*)this.dialog, titles[usize(this.job->kind)]);
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 480, -1);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "kc-dialog");
+    this.label = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)this.label, 0);
+    gtk_label_set_ellipsize((GtkLabel*)this.label, PANGO_ELLIPSIZE_MIDDLE);
+    this.bar = gtk_progress_bar_new();
+    GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+    gtk_widget_set_halign(cancel, GTK_ALIGN_END);
+    gtkConnect(cancel, "clicked", (GCallback)gtkJobRunCancel, &this);
+    gtk_box_append((GtkBox*)box, this.label);
+    gtk_box_append((GtkBox*)box, this.bar);
+    gtk_box_append((GtkBox*)box, cancel);
+    gtk_window_set_child((GtkWindow*)this.dialog, box);
+    gtk_window_present((GtkWindow*)this.dialog);
+  }
+
+  GtkWindow* parent = nullptr;
+  std::SharedPtr<FileJob> job;
+  std::Function<void()> finished;
+  std::Thread thread;
+  i64 started = 0;
+  GtkWidget* dialog = nullptr;
+  GtkWidget* label = nullptr;
+  GtkWidget* bar = nullptr;
+};
+
+// The desktop's trash (GIO: ~/.local/share/Trash, or a disk's own .Trash-UID): called on the worker thread.
+std::String gtkTrash(const std::filesystem::path& path)
+{
+  std::String text = path.string();
+  GFile* file = g_file_new_for_path(text.c_str());
+  GError* error = nullptr;
+  g_file_trash(file, nullptr, &error);
+  g_object_unref(file);
+  if (!error)
+    return std::String();
+  std::String message = std::toString(path.filename().string(), ": ", error->message);
+  g_error_free(error);
+  return message;
+}

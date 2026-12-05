@@ -1,0 +1,6 @@
+// What a copy or move does with a target that exists already: asked once, before the job starts.
+enum class ConflictPolicy : u8
+{
+  Overwrite,
+  Skip
+};

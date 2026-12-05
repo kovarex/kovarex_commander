@@ -10,9 +10,11 @@ void gtkConnect(gpointer instance, const char* signal, GCallback callback, void*
   g_signal_connect_data(instance, signal, callback, data, nullptr, G_CONNECT_DEFAULT);
 }
 
-// kpp 0.2.2156's C import loses the first function declared after a G_DECLARE_FINAL_TYPE(): these four are
+// kpp 0.2.2156's C import loses the first function declared after a G_DECLARE_FINAL_TYPE(): these are
 // declared here as gtk's headers declare them.
 extern "C" GtkStringList* gtk_string_list_new(const char* const* strings);
 extern "C" GtkSingleSelection* gtk_single_selection_new(GListModel* model);
 extern "C" GtkColumnViewColumn* gtk_column_view_sorter_get_primary_sort_column(GtkColumnViewSorter* self);
 extern "C" GtkCustomSorter* gtk_custom_sorter_new(GCompareDataFunc sort_func, gpointer user_data, GDestroyNotify user_destroy);
+extern "C" GtkAlertDialog* gtk_alert_dialog_new(const char* format, ...);
+extern "C" GtkShortcut* gtk_shortcut_new(GtkShortcutTrigger* trigger, GtkShortcutAction* action);

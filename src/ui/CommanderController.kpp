@@ -41,6 +41,22 @@ public:
         this.window.showPanel(side);
       case Key::Quit:
         this.window.close();
+      case Key::View:
+        this.openCurrent(OpenMode::Default);
+      case Key::Edit:
+        this.openCurrent(OpenMode::Edit);
+      case Key::Copy:
+        this.transfer(JobKind::Copy);
+      case Key::Move:
+        this.transfer(JobKind::Move);
+      case Key::Rename:
+        this.rename();
+      case Key::NewFolder:
+        this.newFolder();
+      case Key::Trash:
+        this.remove(JobKind::Trash);
+      case Key::Delete:
+        this.remove(JobKind::Delete);
     }
     return true;
   }
@@ -69,6 +85,143 @@ public:
   }
 
 private:
+  // The entries an operation takes: the selection, else the entry under the cursor (never "..").
+  std::Vector<std::filesystem::path> sources() const
+  {
+    const Panel& panel = this.commander.panel(this.commander.activeSide());
+    std::Vector<std::filesystem::path> result;
+    for (const FileEntry* entry : panel.selection())
+      result.push_back(panel.getDirectory() / entry->name);
+    const FileEntry* current = panel.current();
+    if (result.empty() && current && !current->isParentLink())
+      result.push_back(panel.getDirectory() / current->name);
+    return result;
+  }
+
+  // "3 files" or "zeta.txt", for a question.
+  static std::String describe(const std::Vector<std::filesystem::path>& sources)
+  {
+    if (sources.size() == 1)
+      return sources[0].filename().string();
+    return std::toString(sources.size(), " items");
+  }
+
+  void openCurrent(OpenMode mode)
+  {
+    const Panel& panel = this.commander.activePanel();
+    const FileEntry* entry = panel.current();
+    if (entry && !entry->isDirectory)
+      this.window.openFile(panel.getDirectory() / entry->name, mode);
+  }
+
+  // F5 and F6: the target, the other panel's directory unless edited, is asked first (a relative path is the
+  // active panel's), then what to do with targets that exist.
+  void transfer(JobKind kind)
+  {
+    std::Vector<std::filesystem::path> sources = this.sources();
+    if (sources.empty() || this.jobRunning)
+      return;
+    std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Move ", This::describe(sources), " to:");
+    std::String initial = this.commander.otherPanel().getDirectory().string();
+    std::filesystem::path base = this.commander.activePanel().getDirectory();
+    this.window.askText(title, initial, [&this, kind, sources, base](std::String target)
+    {
+      std::filesystem::path to(target);
+      this.start(std::makeShared<FileJob>(kind, sources, to.is_absolute() ? to : base / to));
+    });
+  }
+
+  void rename()
+  {
+    const Panel& panel = this.commander.activePanel();
+    const FileEntry* entry = panel.current();
+    if (!entry || entry->isParentLink() || this.jobRunning)
+      return;
+    std::filesystem::path source = panel.getDirectory() / entry->name;
+    this.window.askText("Rename to:", entry->name, [&this, source](std::String name)
+    {
+      if (!name.empty() && name != source.filename().string())
+      {
+        std::Vector<std::filesystem::path> sources{source};
+        this.start(std::makeShared<FileJob>(JobKind::Move, sources, source.parent_path() / name));
+      }
+    });
+  }
+
+  void newFolder()
+  {
+    this.window.askText("New folder:", "", [&this](std::String name)
+    {
+      if (name.empty())
+        return;
+      Panel& panel = this.commander.activePanel();
+      std::ErrorCode error;
+      std::filesystem::create_directory(panel.getDirectory() / name, error);
+      if (error)
+        return this.window.showMessage(std::toString(name, ": ", error.message()));
+      panel.reload();
+      panel.moveCursorTo(std::filesystem::path(name).filename().string());
+      this.window.showPanel(this.commander.activeSide());
+    });
+  }
+
+  void remove(JobKind kind)
+  {
+    std::Vector<std::filesystem::path> sources = this.sources();
+    if (sources.empty() || this.jobRunning)
+      return;
+    std::String question = std::toString(kind == JobKind::Trash ? "Move " : "Delete ", This::describe(sources),
+                                         kind == JobKind::Trash ? " to the trash?" : " for good? This cannot be undone.");
+    std::Vector<std::String> choices{kind == JobKind::Trash ? "Move to trash" : "Delete"};
+    this.window.askChoice(question, choices, [&this, kind, sources](usize)
+    {
+      this.start(std::makeShared<FileJob>(kind, sources, std::filesystem::path()));
+    });
+  }
+
+  // Asks what to do with targets that exist, then runs the job.
+  void start(std::SharedPtr<FileJob> job)
+  {
+    std::String problem = job->problem();
+    if (!problem.empty())
+      return this.window.showMessage(problem);
+    std::Vector<std::filesystem::path> conflicts = job->conflicts();
+    if (conflicts.empty())
+      return this.run(job);
+    std::String question = conflicts.size() == 1 ? std::toString(conflicts[0].filename().string(), " exists already.")
+                                                 : std::toString(conflicts.size(), " targets exist already.");
+    this.window.askChoice(question, std::Vector<std::String>{"Overwrite", "Skip"}, [&this, job](usize choice)
+    {
+      job->policy = choice == 0 ? ConflictPolicy::Overwrite : ConflictPolicy::Skip;
+      this.run(job);
+    });
+  }
+
+  void run(std::SharedPtr<FileJob> job)
+  {
+    this.jobRunning = true;
+    this.window.runJob(job, [&this, job]() { this.finished(*job); });
+  }
+
+  // Both panels show the result; a renamed entry keeps the cursor.
+  void finished(FileJob& job)
+  {
+    this.jobRunning = false;
+    for (Side side : Side::values)
+    {
+      Panel& panel = this.commander.panel(side);
+      panel.reload();
+      if (job.kind == JobKind::Move && job.sources.size() == 1 && job.target.parent_path() == panel.getDirectory())
+        panel.moveCursorTo(job.target.filename().string());
+      this.window.showPanel(side);
+    }
+    std::String error = job.error();
+    if (!error.empty())
+      return this.window.showMessage(error);
+    const char* done[4] = {"copied", "moved", "moved to the trash", "deleted"};
+    this.window.showMessage(std::toString(done[usize(job.kind)], " ", job.doneItems.load(), " of ", job.sources.size()));
+  }
+
   // A directory opens in the panel, a file with the system's application.
   void enter(Side side)
   {
@@ -104,4 +257,5 @@ private:
 
   Commander& commander;
   CommanderWindow& window;
+  bool jobRunning = false; // one file job at a time
 };

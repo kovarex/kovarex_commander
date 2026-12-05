@@ -1,0 +1,8 @@
+requires config::platform == Platform::Linux;
+
+// A button of the F-key bar: its window and the key it presses.
+struct GtkFunctionKey
+{
+  GtkCommanderWindow* window = nullptr;
+  Key key = Key::View;
+};

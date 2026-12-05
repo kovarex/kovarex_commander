@@ -15,8 +15,33 @@ public:
     this.calls.push_back(std::toString("open ", file.filename().string(), " ", mode));
   }
 
+  // The questions are answered at once: the text with `answer` when set, a choice with `choice`, none on a
+  // cancel. A job runs on the test's thread.
+  virtual void askText(std::StringView title, std::StringView initial, std::Function<void(std::String)> accept) override
+  {
+    this.calls.push_back(std::toString("ask ", title, " ", initial));
+    if (!this.cancel)
+      accept(this.answer.empty() ? std::String(initial) : this.answer);
+  }
+
+  virtual void askChoice(std::StringView question, std::Vector<std::String>, std::Function<void(usize)> chosen) override
+  {
+    this.calls.push_back(std::toString("choose ", question));
+    if (!this.cancel)
+      chosen(this.choice);
+  }
+
+  virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
+  {
+    job->run([](const std::filesystem::path&) { return std::String("no trash in tests"); });
+    finished();
+  }
+
   std::Vector<std::String> calls;
   bool closed = false;
+  std::String answer;
+  usize choice = 0;
+  bool cancel = false;
 };
 
 suite Controller
@@ -97,5 +122,55 @@ suite Controller
     check(right.isDescending());
     controller.activate(Side::Left, 1);
     check(commander.panel(Side::Left).getDirectory() == this.root / "alpha");
+  }
+
+  test CopyAsksTheTargetAndConflicts : TemporaryTree
+  {
+    std::filesystem::create_directory(this.root / "Beta" / "alpha");
+    Commander commander(this.root, this.root / "Beta");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::Down);
+    controller.handleKey(Key::Insert);
+    controller.handleKey(Key::End);
+    controller.handleKey(Key::Insert);
+    window.choice = 1;
+    controller.handleKey(Key::Copy);
+    check(window.calls[window.calls.size() - 5] == std::toString("ask Copy 2 items to: ", (this.root / "Beta").string()));
+    check(std::filesystem::exists(this.root / "Beta" / "zeta.txt"));
+    check(window.calls.back() == "message copied 2 of 2");
+    check(commander.panel(Side::Right).getEntries().size() == 3);
+  }
+
+  test RenameKeepsTheCursorOnTheNewName : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::End);
+    window.answer = "omega.txt";
+    controller.handleKey(Key::Rename);
+    check(std::filesystem::exists(this.root / "omega.txt"));
+    check(commander.panel(Side::Left).current()->name == "omega.txt");
+  }
+
+  test NewFolderAndDelete : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    window.answer = "gamma";
+    controller.handleKey(Key::NewFolder);
+    check(std::filesystem::is_directory(this.root / "gamma"));
+    check(commander.panel(Side::Left).current()->name == "gamma");
+    window.cancel = true;
+    controller.handleKey(Key::Delete);
+    check(std::filesystem::exists(this.root / "gamma"));
+    window.cancel = false;
+    controller.handleKey(Key::Delete);
+    check(!std::filesystem::exists(this.root / "gamma"));
+    controller.handleKey(Key::End);
+    controller.handleKey(Key::Trash);
+    check(window.calls.back() == "message no trash in tests");
   }
 }

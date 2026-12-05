@@ -1,0 +1,208 @@
+// One copy, move or delete of a panel's entries, planned on the UI thread and run on a worker thread. The
+// window polls its progress (atomics, and the name being worked on under a mutex), offers to cancel it, and
+// reloads the panels when it is finished. A copy or move takes its sources into a directory, or, for a
+// single source and a target that is no directory, to that name (F6 as rename). A directory onto a
+// directory merges; a file onto a file follows the policy. The first error ends the job.
+class FileJob
+{
+public:
+  FileJob(JobKind kind, std::Vector<std::filesystem::path> sources, std::filesystem::path target,
+          ConflictPolicy policy = ConflictPolicy::Overwrite)
+    : kind(kind)
+    , sources(std::move(sources))
+    , target(std::move(target))
+    , policy(policy)
+  {}
+
+  // Where a source goes: into the target directory, or a single source to the target name.
+  std::filesystem::path targetOf(const std::filesystem::path& source) const
+  {
+    std::ErrorCode ignored;
+    if (this.sources.size() == 1 && !std::filesystem::is_directory(this.target, ignored))
+      return this.target;
+    return this.target / source.filename();
+  }
+
+  // Why the job cannot run, before it starts: a source onto itself or into its own subdirectory.
+  std::String problem() const
+  {
+    if (this.kind == JobKind::Trash || this.kind == JobKind::Delete)
+      return std::String();
+    for (const std::filesystem::path& source : this.sources)
+    {
+      std::filesystem::path to = this.targetOf(source).lexically_normal();
+      std::filesystem::path from = source.lexically_normal();
+      if (to == from)
+        return std::toString(from.filename().string(), " cannot be copied or moved onto itself");
+      std::String fromText = from.string() + "/";
+      if (std::StringView(to.string()).starts_with(fromText))
+        return std::toString(from.filename().string(), " cannot go into its own subdirectory");
+    }
+    return std::String();
+  }
+
+  // The targets that exist already, for the question asked before a copy or move.
+  std::Vector<std::filesystem::path> conflicts() const
+  {
+    std::Vector<std::filesystem::path> result;
+    if (this.kind != JobKind::Copy && this.kind != JobKind::Move)
+      return result;
+    std::ErrorCode ignored;
+    for (const std::filesystem::path& source : this.sources)
+      if (std::filesystem::exists(std::filesystem::symlink_status(this.targetOf(source), ignored)))
+        result.push_back(this.targetOf(source));
+    return result;
+  }
+
+  // The worker thread's: the whole job, then finished. trash moves one path to the trash and returns an
+  // error's text, empty when it went.
+  void run(const std::Function<std::String(const std::filesystem::path&)>& trash)
+  {
+    try
+    {
+      if (this.kind == JobKind::Copy || this.kind == JobKind::Move)
+        for (const std::filesystem::path& source : this.sources)
+          this.totalBytes.store(this.totalBytes.load() + This::sizeOf(source));
+      for (const std::filesystem::path& source : this.sources)
+      {
+        if (this.cancelRequested.load())
+          break;
+        this.setCurrent(source.filename().string());
+        switch (this.kind)
+        {
+          case JobKind::Copy:
+            this.copy(source, this.targetOf(source));
+          case JobKind::Move:
+            this.move(source, this.targetOf(source));
+          case JobKind::Trash:
+            std::String failure = trash(source);
+            if (!failure.empty())
+              throw std::RuntimeError(failure);
+          case JobKind::Delete:
+            std::filesystem::remove_all(source);
+        }
+        this.doneItems.store(this.doneItems.load() + 1);
+      }
+    }
+    catch (const std::Exception& failure)
+    {
+      std::LockGuard<std::Mutex> lock(this.mutex);
+      this.errorText = failure.what();
+    }
+    this.finished.store(true);
+  }
+
+  std::String current()
+  {
+    std::LockGuard<std::Mutex> lock(this.mutex);
+    return this.currentName;
+  }
+
+  std::String error()
+  {
+    std::LockGuard<std::Mutex> lock(this.mutex);
+    return this.errorText;
+  }
+
+  const JobKind kind;
+  const std::Vector<std::filesystem::path> sources;
+  const std::filesystem::path target;
+  ConflictPolicy policy;
+  std::Atomic<u64> totalBytes = 0; // of the files a copy or move takes, counted first
+  std::Atomic<u64> doneBytes = 0;
+  std::Atomic<u64> doneItems = 0;  // sources done
+  std::Atomic<bool> cancelRequested = false; // checked between files
+  std::Atomic<bool> finished = false;
+
+private:
+  void copy(const std::filesystem::path& from, const std::filesystem::path& to)
+  {
+    if (this.cancelRequested.load())
+      return;
+    std::filesystem::file_status status = std::filesystem::symlink_status(from);
+    std::ErrorCode ignored;
+    bool exists = std::filesystem::exists(std::filesystem::symlink_status(to, ignored));
+    if (std::filesystem::is_directory(status))
+    {
+      if (exists && !std::filesystem::is_directory(to, ignored))
+      {
+        if (this.policy == ConflictPolicy::Skip)
+          return this.addDone(This::sizeOf(from));
+        std::filesystem::remove(to);
+        exists = false;
+      }
+      if (!exists)
+        std::filesystem::create_directory(to);
+      for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(from))
+        this.copy(item.path(), to / item.path().filename());
+      return;
+    }
+    u64 size = std::filesystem::is_regular_file(status) ? std::filesystem::file_size(from) : 0;
+    if (exists)
+    {
+      if (this.policy == ConflictPolicy::Skip)
+        return this.addDone(size);
+      if (std::filesystem::is_directory(std::filesystem::symlink_status(to)))
+        std::filesystem::remove_all(to);
+      else
+        std::filesystem::remove(to);
+    }
+    this.setCurrent(from.filename().string());
+    if (std::filesystem::is_symlink(status))
+      std::filesystem::copy_symlink(from, to);
+    else
+      std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
+    this.addDone(size);
+  }
+
+  // A rename where it can be one (the same file system, nothing in the way), else a copy and a removal.
+  void move(const std::filesystem::path& from, const std::filesystem::path& to)
+  {
+    std::ErrorCode error;
+    if (!std::filesystem::exists(std::filesystem::symlink_status(to, error)))
+    {
+      std::filesystem::rename(from, to, error);
+      if (!error)
+        return this.addDone(This::sizeOf(to));
+    }
+    u64 before = this.doneBytes.load();
+    this.copy(from, to);
+    if (this.cancelRequested.load())
+      return;
+    if (this.policy == ConflictPolicy::Skip && this.doneBytes.load() == before + This::sizeOf(from) &&
+        std::filesystem::exists(from))
+      return; // skipped whole: the source stays
+    std::filesystem::remove_all(from);
+  }
+
+  void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
+
+  void setCurrent(std::StringView name)
+  {
+    std::LockGuard<std::Mutex> lock(this.mutex);
+    this.currentName = std::String(name);
+  }
+
+  // The bytes of the files under a path; a link counts as nothing.
+  static u64 sizeOf(const std::filesystem::path& path)
+  {
+    std::ErrorCode ignored;
+    std::filesystem::file_status status = std::filesystem::symlink_status(path, ignored);
+    if (std::filesystem::is_regular_file(status))
+      return std::filesystem::file_size(path, ignored);
+    if (!std::filesystem::is_directory(status))
+      return 0;
+    u64 total = 0;
+    for (const std::filesystem::directory_entry& item : std::filesystem::recursive_directory_iterator(path, ignored))
+    {
+      std::filesystem::file_status itemStatus = std::filesystem::symlink_status(item.path(), ignored);
+      if (std::filesystem::is_regular_file(itemStatus))
+        total += std::filesystem::file_size(item.path(), ignored);
+    }
+    return total;
+  }
+
+  std::Mutex mutex; // guards the two texts
+  std::String currentName;
+  std::String errorText;
+};

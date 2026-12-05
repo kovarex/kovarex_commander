@@ -13,4 +13,10 @@ public:
   // is the window's to show.
   virtual void openFile(const std::filesystem::path& file, OpenMode mode) = 0;
   virtual void showMessage(std::StringView text) = 0; // a line in the status bar until the next key
+  // A question with a line of text to edit (a target path, a new name); accept is not called on cancel.
+  virtual void askText(std::StringView title, std::StringView initial, std::Function<void(std::String)> accept) = 0;
+  // A question answered by one of the choices, the index of which goes to chosen; a cancel calls nothing.
+  virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) = 0;
+  // Runs the job off the UI thread (with progress and a way to cancel it), then calls finished on the UI thread.
+  virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) = 0;
 };
