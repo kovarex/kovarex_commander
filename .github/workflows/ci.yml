@@ -1,0 +1,150 @@
+# Builds kovarex commander, runs its tests (kpp --test) and packages it on Linux and Windows, for every
+# push to main and every pull request. Every green push to main publishes the packages as a numbered
+# GitHub release marked Latest (kovarex, 2026-12-05: "every green push to main", as kpp does), so
+# https://github.com/kovarex/kovarex_commander/releases/latest is always the newest green main:
+#   kovarex-commander-VERSION-linux-x86_64.tar.gz   the program and README, unpack anywhere
+#   kovarex-commander-VERSION-windows-x64.zip       the same for Windows
+#   kovarex-commander-VERSION-setup.exe             the Windows installer (installer/kovarex-commander.iss)
+# VERSION is kpp's scheme (tools/version.sh): MAJOR.MINOR from the VERSION file, changed by hand, and
+# PATCH the number of commits since VERSION last changed (0.1.0 is the commit that set it to 0.1). A red
+# run publishes nothing, and a version already released is never replaced. Pull requests and runs by
+# hand keep the packages as the run's artifacts (14 days).
+# The Linux build is made on Ubuntu 24.04 and needs glibc 2.39 or later (Ubuntu 24.04, Debian 13,
+# Fedora 40, Arch).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per branch. A push run that has started finishes, so a green one publishes; of
+# the pushes waiting behind it only the newest runs. A pull request's newer push cancels its older run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: windows-2022 }
+          # macOS: kpp has a macos-arm64 release; add { name: macos, os: macos-15 } and its download
+          # in install-kpp once the AppKit layer exists.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # The whole history: the version counts the commits since VERSION last changed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # tools/version.sh: VERSION's MAJOR.MINOR and the commits since VERSION last changed, as kpp's.
+      # A pull request's packages get "-prN" (its checkout is GitHub's merge of it into main). NUMERIC
+      # is the installer's file version: the version without that suffix.
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          numeric=$(tools/version.sh)
+          version="$numeric"
+          [ "$GITHUB_EVENT_NAME" != pull_request ] || version="$numeric-pr${{ github.event.pull_request.number }}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NUMERIC=${numeric%%+*}" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version $version"
+
+      - uses: ./.github/actions/install-kpp
+
+      - name: Tests
+        shell: bash
+        run: kpp --test
+
+      - name: Release build
+        shell: bash
+        run: kpp release
+
+      # The program runs from its package and shows the checkout's directory.
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name="kovarex-commander-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp build/release/kovarex-commander README.md "dist/$name/"
+          "dist/$name/kovarex-commander" . | tee run.txt
+          grep -q README run.txt
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "kovarex-commander-$env:VERSION-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item build\release\kovarex-commander.exe, README.md $stage
+          $out = & "$stage\kovarex-commander.exe" . | Out-String
+          $out
+          if ($LASTEXITCODE -ne 0) { throw "kovarex-commander.exe exited with $LASTEXITCODE" }
+          if ($out -notmatch 'README') { throw 'the program did not list README' }
+          Compress-Archive -Path $stage -DestinationPath "dist\$name.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'choco install innosetup failed' }
+          }
+          & $iscc /Q "/DVersion=$env:VERSION" "/DNumericVersion=$env:NUMERIC" "/DSource=$((Resolve-Path $stage).Path)" "/O$((Resolve-Path dist).Path)" installer\kovarex-commander.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.name }}
+          path: dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+  # Only after every build job is green, and only for a push to main.
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      # A tag v<version> that exists already is never moved: on this commit (a re-run) there is nothing
+      # to do; on another commit main's first-parent history went back, which is an error to fix.
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          ls -l dist
+          case "$VERSION" in *+*) echo "::error::version $VERSION is not a clean commit's"; exit 1 ;; esac
+          if tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha 2>/dev/null); then
+            if [ "$tagged" = "$GITHUB_SHA" ]; then echo "v$VERSION is released already, from this commit"; exit 0; fi
+            echo "::error::v$VERSION is already the release of $tagged, not of $GITHUB_SHA: main's history went back"
+            exit 1
+          fi
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "kovarex commander $VERSION" --generate-notes --latest

@@ -1,0 +1,71 @@
+# Installs kpp, the version named in .github/kpp-version, from kovarex/kpp's public releases (no
+# token needed), and puts it on PATH. Bump that file to move CI (and so the releases) to a newer kpp.
+# - Linux: kpp-VERSION-linux-x86_64.tar.gz, plus the system's clang 19 and lld (KPP_CLANG), which the
+#   Linux release needs (Ubuntu 24.04's default clang is 18).
+# - Windows: kpp-VERSION.zip, which brings its own clang and lld: no Visual Studio is used.
+# The unpacked release is kept by actions/cache under its version, so most runs download nothing.
+name: install kpp
+description: kpp from kovarex/kpp's releases, on PATH
+runs:
+  using: composite
+  steps:
+    - name: kpp version
+      id: version
+      shell: bash
+      run: |
+        version=$(tr -d ' \r\n' < .github/kpp-version)
+        [ -n "$version" ] || { echo "::error::.github/kpp-version is empty"; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "kpp $version"
+
+    - name: kpp cache
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/kpp
+        key: kpp-${{ runner.os }}-${{ steps.version.outputs.version }}
+
+    - name: Download kpp (Linux)
+      if: runner.os == 'Linux' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        v=${{ steps.version.outputs.version }}
+        mkdir -p "$RUNNER_TEMP/kpp"
+        curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kpp.tar.gz" "https://github.com/kovarex/kpp/releases/download/v$v/kpp-$v-linux-x86_64.tar.gz"
+        tar -xzf "$RUNNER_TEMP/kpp.tar.gz" -C "$RUNNER_TEMP/kpp" --strip-components=1
+        rm "$RUNNER_TEMP/kpp.tar.gz"
+
+    - name: Download kpp (Windows)
+      if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $v = '${{ steps.version.outputs.version }}'
+        $zip = "$env:RUNNER_TEMP\kpp.zip"
+        Invoke-WebRequest -Uri "https://github.com/kovarex/kpp/releases/download/v$v/kpp-$v.zip" -OutFile $zip -MaximumRetryCount 5 -RetryIntervalSec 10
+        $unpacked = "$env:RUNNER_TEMP\kpp-unpacked"
+        Expand-Archive -Force $zip $unpacked
+        # The zip may hold kpp.exe at its top or in one folder: kpp/ is the folder that holds it.
+        $exe = Get-ChildItem -Path $unpacked -Recurse -Filter kpp.exe | Select-Object -First 1
+        if (-not $exe) { throw "no kpp.exe in kpp-$v.zip" }
+        Move-Item $exe.Directory.FullName "$env:RUNNER_TEMP\kpp"
+        Remove-Item -Recurse -Force $zip, $unpacked -ErrorAction SilentlyContinue
+
+    - name: clang 19 and lld (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        for attempt in 1 2 3; do
+          if timeout 600 sudo apt-get install -y -q -o Acquire::Retries=3 clang-19 lld-19; then break; fi
+          [ "$attempt" -lt 3 ] || { echo "::error::apt-get failed 3 times"; exit 1; }
+          sleep 20
+          sudo apt-get update -q || true
+        done
+        echo "KPP_CLANG=/usr/bin/clang-19" >> "$GITHUB_ENV"
+
+    - name: kpp on PATH
+      shell: bash
+      run: |
+        echo "$RUNNER_TEMP/kpp" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/kpp/kpp" --version
