@@ -1,13 +1,18 @@
-// The panel's model on a directory tree made for each test under the system's temporary directory, named
-// by the clock: the runner's worker processes run tests at the same time.
+// The panel's model on a directory tree made for each test under the system's temporary directory. The
+// runner's worker processes run tests at the same time and their clocks can agree, so the directory is
+// claimed by creating it (which fails when another process has it) and the next name is tried.
 test class TemporaryTree
 {
 public:
   TemporaryTree()
   {
     i64 ticks = std::SteadyClock::now().time_since_epoch().count();
-    this.root = std::filesystem::temp_directory_path() / std::toString("kovarex-commander-test-", ticks, "-", This::counter++);
-    std::filesystem::remove_all(this.root);
+    for (i32 attempt = 0;; ++attempt)
+    {
+      this.root = std::filesystem::temp_directory_path() / std::toString("kovarex-commander-test-", ticks, "-", attempt);
+      if (std::filesystem::create_directory(this.root))
+        break;
+    }
     std::filesystem::create_directories(this.root / "Beta");
     std::filesystem::create_directories(this.root / "alpha");
     This::write(this.root / "zeta.txt", "1234567");
@@ -33,7 +38,6 @@ public:
     require(!out.fail(), "cannot write ", file.string());
   }
 
-  static i32 counter = 0;
   std::filesystem::path root;
 };
 
