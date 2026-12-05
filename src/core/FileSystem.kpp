@@ -1,0 +1,37 @@
+// A place a panel lists that is not a directory of the local file system: an archive (later an FTP server).
+// It appears at a path, root(): an archive at its own file's path, so "a.zip/docs" is the directory docs in
+// a.zip and ".." at its top leads back to the directory that holds it. Paths inside are relative to root().
+class FileSystem
+{
+public:
+  virtual ~FileSystem() = default;
+
+  virtual const std::filesystem::path& root() const = 0;
+
+  // The entries of a directory inside (empty: the top); an error's text, empty when listed.
+  virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) = 0;
+
+  // The bytes of the files under a path inside, for Space and a copy's progress.
+  virtual u64 sizeOf(const std::filesystem::path& inside) = 0;
+
+  // A copy out, on a job's worker thread: the file or directory inside to a local target, following the
+  // job's conflict policy, adding to its progress and stopping when it is cancelled. Throws on an error.
+  virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) = 0;
+};
+
+namespace Archive
+{
+  // Whether a file's name says it is an archive libarchive reads, which Enter opens as a directory.
+  bool recognises(std::StringView name)
+  {
+    std::String lower;
+    for (char c : name)
+      lower.push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+    for (std::StringView extension : {".zip", ".jar", ".7z", ".rar", ".tar", ".tgz", ".tbz", ".tbz2", ".txz",
+                                      ".tzst", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz",
+                                      ".iso", ".cpio", ".cab", ".xpi", ".apk", ".whl"})
+      if (std::StringView(lower).ends_with(extension) && lower.size() > extension.size())
+        return true;
+    return false;
+  }
+}

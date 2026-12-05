@@ -1,0 +1,117 @@
+requires config::platform == Platform::Linux;
+
+extern "C" import "archive.h";
+extern "C" import "archive_entry.h";
+
+// Archives as directories, on archives the tests write with libarchive into the temporary tree: a zip whose
+// "docs" directory has no entry of its own (only "docs/guide.txt"), and a tar.gz.
+suite Archives
+{
+  test ListsAZipAsDirectories : TemporaryTree
+  {
+    std::filesystem::path zip = makeZip(this.root);
+    Panel panel(this.root);
+    panel.moveCursorTo("pack.zip");
+    require(panel.enter(), panel.error());
+    check(panel.getDirectory() == zip);
+    check(!panel.isLocal());
+    check(TemporaryTree::names(panel) == std::Vector<std::String>{"..", "docs", "empty", "readme.md", "run.sh"});
+    check(panel.getEntries()[3].size == 5);
+    check(panel.getEntries()[4].isExecutable);
+    panel.moveCursorTo("docs");
+    require(panel.enter(), panel.error());
+    check(TemporaryTree::names(panel) == std::Vector<std::String>{"..", "guide.txt"});
+    check(panel.goUp() && panel.goUp());
+    check(panel.getDirectory() == this.root && panel.isLocal());
+    check(panel.current()->name == "pack.zip");
+    check(panel.back() && panel.getDirectory() == zip);
+    check(Panel(zip / "docs").getEntries().size() == 2); // opened from the path alone
+    check(!panel.load(zip / "missing") && !panel.error().empty());
+  }
+
+  test ReadsATarGz : TemporaryTree
+  {
+    std::filesystem::path tar = writeArchive(this.root / "pack.tar.gz", false);
+    Panel panel(tar / "docs");
+    check(panel.error().empty());
+    check(TemporaryTree::names(panel) == std::Vector<std::String>{"..", "guide.txt"});
+    check(panel.getFileSystem()->sizeOf(std::filesystem::path()) == 5 + 4 + 9);
+  }
+
+  test CopiesOutButNeverIn : TemporaryTree
+  {
+    std::filesystem::path zip = makeZip(this.root);
+    Panel panel(zip);
+    FileJob job(JobKind::Copy, std::Vector<std::filesystem::path>{zip / "docs", zip / "readme.md"}, this.root / "Beta");
+    job.from = panel.getFileSystem();
+    require(job.problem().empty(), job.problem());
+    job.run([](const std::filesystem::path&) { return std::String(); });
+    require(job.error().empty(), job.error());
+    check(std::filesystem::file_size(this.root / "Beta" / "docs" / "guide.txt") == 9);
+    check(std::filesystem::file_size(this.root / "Beta" / "readme.md") == 5);
+    check(job.doneBytes.load() == 14 && job.totalBytes.load() == 14);
+    FileJob into(JobKind::Copy, std::Vector<std::filesystem::path>{this.root / "zeta.txt"}, zip / "docs");
+    check(!into.problem().empty());
+    FileJob onto(JobKind::Copy, std::Vector<std::filesystem::path>{this.root / "zeta.txt"}, zip);
+    check(!onto.problem().empty());
+  }
+
+  test ControllerEntersCopiesAndRefuses : TemporaryTree
+  {
+    makeZip(this.root);
+    Commander commander(this.root, this.root / "Beta");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    panel.moveCursorTo("pack.zip");
+    controller.handleKey(Key::Enter);
+    require(!panel.isLocal(), panel.error());
+    panel.moveCursorTo("docs");
+    controller.handleKey(Key::Space);
+    check(panel.getEntries()[1].sizeKnown && panel.getEntries()[1].size == 9);
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::exists(this.root / "Beta" / "docs" / "guide.txt"));
+    controller.handleKey(Key::Delete);
+    check(window.calls.back() == "message pack.zip is read-only: archives can only be copied out yet");
+    panel.moveCursorTo("readme.md");
+    controller.handleKey(Key::Enter);
+    check(window.calls.back() == "open readme.md Default");
+  }
+
+  static std::filesystem::path makeZip(const std::filesystem::path& root) { return writeArchive(root / "pack.zip", true); }
+
+  static std::filesystem::path writeArchive(const std::filesystem::path& file, bool zip)
+  {
+    archive* writer = archive_write_new();
+    if (zip)
+      archive_write_set_format_zip(writer);
+    else
+    {
+      archive_write_set_format_pax_restricted(writer);
+      archive_write_add_filter_gzip(writer);
+    }
+    std::String name = file.string();
+    require(archive_write_open_filename(writer, name.c_str()) == ARCHIVE_OK, "cannot write ", name);
+    add(writer, "readme.md", "hello", 0x1a4);
+    add(writer, "run.sh", "#!/x", 0x1ed);
+    add(writer, "docs/guide.txt", "the guide", 0x1a4);
+    add(writer, "empty/", "", 0x1ed);
+    archive_write_close(writer);
+    archive_write_free(writer);
+    return file;
+  }
+
+  static void add(archive* writer, const char* name, std::StringView content, u32 permissions)
+  {
+    archive_entry* item = archive_entry_new();
+    archive_entry_set_pathname(item, name);
+    bool directory = std::StringView(name).ends_with('/');
+    archive_entry_set_filetype(item, directory ? 0x4000 : 0x8000);
+    archive_entry_set_perm(item, permissions);
+    archive_entry_set_size(item, i64(content.size()));
+    archive_write_header(writer, item);
+    if (!content.empty())
+      archive_write_data(writer, content.data(), content.size());
+    archive_entry_free(item);
+  }
+}

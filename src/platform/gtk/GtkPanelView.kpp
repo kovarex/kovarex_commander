@@ -48,7 +48,7 @@ public:
     if (!panel.error().empty())
       path << "  (" << panel.error() << ")";
     gtk_label_set_text((GtkLabel*)this.pathLabel, path.c_str());
-    this.watch(panel.getDirectory());
+    this.watch(panel.isLocal() ? panel.getDirectory() : std::filesystem::path()); // an archive is not watched
     std::Vector<const char*> empty(panel.getEntries().size() + 1, "");
     empty.back() = nullptr;
     this.updating = true;
@@ -203,7 +203,10 @@ private:
       return;
     if (this.monitor)
       g_object_unref(this.monitor);
+    this.monitor = nullptr;
     this.watched = directory;
+    if (directory.empty())
+      return;
     std::String text = directory.string();
     GFile* file = g_file_new_for_path(text.c_str());
     this.monitor = g_file_monitor_directory(file, G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr);

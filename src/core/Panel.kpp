@@ -5,12 +5,14 @@ class Panel
 public:
   Panel(std::filesystem::path directory) { this.load(directory); }
 
-  // Lists the directory and puts the cursor on the first entry. On an error (a missing directory, no
-  // permission) the panel keeps its old listing and the error's text is in error().
+  // Lists the directory and puts the cursor on the first entry. The directory may be inside an archive
+  // ("/home/me/a.zip/docs"), listed by the archive's FileSystem. On an error (a missing directory, no
+  // permission, a broken archive) the panel keeps its old listing and the error's text is in error().
   bool load(std::filesystem::path directory)
   {
     std::Vector<FileEntry> listed;
     std::filesystem::path absolute;
+    std::SharedPtr<FileSystem> place;
     try
     {
       absolute = std::filesystem::absolute(directory).lexically_normal();
@@ -22,9 +24,30 @@ public:
         parent.name = "..";
         parent.isDirectory = true;
       }
-      for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
-        if (this.showHidden || !item.path().filename().string().starts_with('.'))
-          listed.push_back(This::entryOf(item));
+      std::String failure;
+      place = this.placeOf(absolute, failure);
+      if (!failure.empty())
+      {
+        this.errorText = failure;
+        return false;
+      }
+      if (place)
+      {
+        std::Vector<FileEntry> inside;
+        failure = place->list(absolute.lexically_relative(place->root()), inside);
+        if (!failure.empty())
+        {
+          this.errorText = failure;
+          return false;
+        }
+        for (FileEntry& entry : inside)
+          if (this.showHidden || !entry.name.starts_with('.'))
+            listed.push_back(std::move(entry));
+      }
+      else
+        for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
+          if (this.showHidden || !item.path().filename().string().starts_with('.'))
+            listed.push_back(This::entryOf(item));
     }
     catch (const std::filesystem::filesystem_error& failure)
     {
@@ -40,6 +63,7 @@ public:
     if (this.history.empty())
       this.history.push_back(absolute);
     this.directory = absolute;
+    this.mounted = place;
     this.entries = std::move(listed);
     this.errorText.clear();
     this.cursor = 0;
@@ -154,7 +178,7 @@ public:
     const FileEntry& entry = this.entries[this.cursor];
     if (entry.isParentLink())
       return this.goUp();
-    if (!entry.isDirectory)
+    if (!entry.isDirectory && !this.opensAsDirectory(entry))
       return false;
     return this.load(this.directory / entry.name);
   }
@@ -251,6 +275,16 @@ public:
 
   const FileEntry* current() const { return this.entries.empty() ? nullptr : &this.entries[this.cursor]; }
   const std::filesystem::path& getDirectory() const { return this.directory; }
+  // The archive the directory is in; empty for a directory of the local file system.
+  const std::SharedPtr<FileSystem>& getFileSystem() const { return this.mounted; }
+  bool isLocal() const { return !this.mounted; }
+
+  // An archive in a local directory, which Enter opens as a directory (archives in archives do not open yet).
+  bool opensAsDirectory(const FileEntry& entry) const
+  {
+    return !entry.isDirectory && this.isLocal() && Archive::recognises(entry.name);
+  }
+
   const std::Vector<FileEntry>& getEntries() const { return this.entries; }
   usize getCursor() const { return this.cursor; }
   SortMode getSortMode() const { return this.sortMode; }
@@ -258,6 +292,33 @@ public:
   const std::String& error() const { return this.errorText; }
 
 private:
+  // What lists a directory: the archive it is in, or nothing for the local file system. An archive is the
+  // nearest existing file above the path (opened again when it is not the one already open).
+  std::SharedPtr<FileSystem> placeOf(const std::filesystem::path& absolute, std::String& error)
+  {
+    if (this.mounted)
+    {
+      std::filesystem::path inside = absolute.lexically_relative(this.mounted->root());
+      if (!inside.empty() && *inside.begin() != "..")
+        return this.mounted;
+    }
+    std::ErrorCode ignored;
+    for (std::filesystem::path path = absolute;; path = path.parent_path())
+    {
+      std::filesystem::file_status status = std::filesystem::status(path, ignored);
+      if (std::filesystem::is_directory(status))
+        return std::SharedPtr<FileSystem>();
+      if (std::filesystem::is_regular_file(status))
+      {
+        if (!Archive::recognises(path.filename().string()))
+          return std::SharedPtr<FileSystem>();
+        return openArchive(path, error);
+      }
+      if (!path.has_relative_path())
+        return std::SharedPtr<FileSystem>();
+    }
+  }
+
   static FileEntry entryOf(const std::filesystem::directory_entry& item)
   {
     FileEntry entry;
@@ -373,6 +434,7 @@ private:
   static char lower(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
 
   std::filesystem::path directory;
+  std::SharedPtr<FileSystem> mounted; // the archive the directory is in, if it is in one
   std::Vector<FileEntry> entries;
   usize cursor = 0;
   SortMode sortMode = SortMode::Name;

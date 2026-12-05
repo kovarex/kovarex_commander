@@ -28,6 +28,13 @@ public:
   {
     if (this.kind == JobKind::Trash || this.kind == JobKind::Delete)
       return std::String();
+    std::ErrorCode ignored;
+    for (std::filesystem::path above = this.target; above.has_relative_path(); above = above.parent_path())
+    {
+      bool blocks = above != this.target || Archive::recognises(above.filename().string());
+      if (blocks && std::filesystem::is_regular_file(above, ignored))
+        return std::toString(above.filename().string(), " is a file: copying into archives comes later");
+    }
     for (const std::filesystem::path& source : this.sources)
     {
       std::filesystem::path to = this.targetOf(source).lexically_normal();
@@ -60,9 +67,14 @@ public:
   {
     try
     {
+      if (this.from && this.kind != JobKind::Copy)
+        throw std::RuntimeError(std::toString(this.from->root().filename().string(), " is read-only"));
       if (this.kind == JobKind::Copy || this.kind == JobKind::Move)
         for (const std::filesystem::path& source : this.sources)
-          this.totalBytes.store(this.totalBytes.load() + This::sizeOf(source));
+        {
+          u64 size = this.from ? this.from->sizeOf(this.inside(source)) : This::sizeOf(source);
+          this.totalBytes.store(this.totalBytes.load() + size);
+        }
       for (const std::filesystem::path& source : this.sources)
       {
         if (this.cancelRequested.load())
@@ -71,7 +83,10 @@ public:
         switch (this.kind)
         {
           case JobKind::Copy:
-            this.copy(source, this.targetOf(source));
+            if (this.from)
+              this.from->fetch(this.inside(source), this.targetOf(source), this);
+            else
+              this.copy(source, this.targetOf(source));
           case JobKind::Move:
             this.move(source, this.targetOf(source));
           case JobKind::Trash:
@@ -113,6 +128,7 @@ public:
   std::Atomic<u64> doneItems = 0;  // sources done
   std::Atomic<bool> cancelRequested = false; // checked between files
   std::Atomic<bool> finished = false;
+  std::SharedPtr<FileSystem> from; // the archive the sources are in (only a copy out), empty for local sources
 
 private:
   void copy(const std::filesystem::path& from, const std::filesystem::path& to)
@@ -195,7 +211,7 @@ public:
     return total;
   }
 
-private:
+  // For a FileSystem's fetch.
   void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
 
   void setCurrent(std::StringView name)
@@ -203,6 +219,9 @@ private:
     std::LockGuard<std::Mutex> lock(this.mutex);
     this.currentName = std::String(name);
   }
+
+private:
+  std::filesystem::path inside(const std::filesystem::path& source) const { return source.lexically_relative(this.from->root()); }
 
   std::Mutex mutex; // guards the two texts
   std::String currentName;

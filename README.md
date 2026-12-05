@@ -15,7 +15,8 @@ The model, a native window on Linux and a text view.
 - `src/core/`: the model, independent of any UI. `Panel` lists a directory (`..`, then directories, then
   files), sorts it by name, extension, size or time (choosing the same column again reverses it), moves a
   cursor, enters directories and goes back up with the cursor on the directory it came from, and keeps a
-  selection. `Commander` holds the two panels and which one is active.
+  selection. `Commander` holds the two panels and which one is active. `FileSystem` is a place a panel lists
+  that is not a local directory, an archive (`src/core/archive/`, libarchive on Linux) and later FTP.
 - `src/ui/`: what the commander asks of a native window (`CommanderWindow`) and the behaviour behind every
   one (`CommanderController`: keys, clicks, column headers). Each platform's window implements the first and
   drives the second.
@@ -45,6 +46,12 @@ Typing letters is Total Commander's quick search: the cursor jumps to the first 
 (or else contains it), Up and Down go to the previous and next match, Backspace takes back a letter, Esc or
 Enter (which also opens) ends it.
 
+Archives are directories: Enter on a zip, 7z, rar, tar (gz, bz2, xz, zst), iso, cpio or cab opens it in the panel,
+`..` at its top leads back out, and a path can go inside one (`kovarex-commander ~/a.zip/docs`). F5 copies out of
+it, Space counts a directory's size in it, Enter, F3 or F4 on a file in it opens a copy taken to the temporary
+directory. Archives are read-only for now: copying into one, moving, renaming and deleting in one are refused
+with a message. On Linux they are read with libarchive; Windows does not open them yet.
+
 Marking: Insert marks an entry (red) and moves down; Space marks it in place and counts a directory's size (on a
 worker thread, shown in the Size column); numpad + and - mark and unmark by pattern (`*.txt;*.md`), numpad *
 inverts the marks on files, Ctrl+A marks everything.
@@ -61,7 +68,7 @@ progress with Cancel, and both panels reload when it ends.
 
 Install [kpp](https://github.com/kovarex/kpp/releases) (on Linux it needs clang 19 or later and lld:
 `KPP_CLANG=/usr/bin/clang-19` when clang 19 is not the clang on the PATH), and on Linux GTK 4's development
-files (Arch: `gtk4`; Debian and Ubuntu: `libgtk-4-dev`). In this directory:
+files and libarchive's (Arch: `gtk4` and `libarchive`; Debian and Ubuntu: `libgtk-4-dev` and `libarchive-dev`). In this directory:
 
 ```
 kpp debug                                     # build (debug)
@@ -82,7 +89,7 @@ harmless, so the same command sets up another machine.
 ## Downloads
 
 The newest build is always the [latest release](https://github.com/kovarex/kovarex_commander/releases/latest):
-a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later).
+a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later, GTK 4.14 and libarchive).
 
 ## CI and releases
 

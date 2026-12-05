@@ -1,0 +1,305 @@
+requires config::platform == Platform::Linux;
+
+extern "C" import "archive.h";
+extern "C" import "archive_entry.h";
+
+// An archive as a directory, read with libarchive (zip, 7z, rar, tar with any compression, iso, cpio, cab):
+// opening it reads every entry's header once into an index of its directories, so moving around inside
+// costs nothing more; a copy out reads it again, writing the entries asked for. Read-only.
+class ArchiveFileSystem : public FileSystem
+{
+public:
+  ArchiveFileSystem(std::filesystem::path file) : file(std::move(file)) {}
+
+  // Reads the headers; an error's text, empty when the archive opened.
+  std::String index()
+  {
+    std::String error;
+    archive* reader = This::open(this.file, error);
+    if (!reader)
+      return error;
+    this.directories[std::String()];
+    archive_entry* item = nullptr;
+    while (true)
+    {
+      i32 status = archive_read_next_header(reader, &item);
+      if (status == ARCHIVE_EOF)
+        break;
+      if (status < ARCHIVE_WARN)
+      {
+        error = This::errorOf(reader);
+        archive_read_free(reader);
+        return error;
+      }
+      std::String name = This::nameOf(item);
+      if (!name.empty())
+      {
+        FileEntry entry;
+        u32 type = archive_entry_filetype(item);
+        entry.isDirectory = type == This::directoryType;
+        entry.isSymlink = type == This::linkType;
+        entry.isExecutable = type == This::fileType && (archive_entry_perm(item) & 0x40) != 0;
+        entry.size = entry.isDirectory ? 0 : u64(std::max(i64(archive_entry_size(item)), i64(0)));
+        entry.modified = std::FileClock::from_sys(std::SystemClock::from_time_t(archive_entry_mtime(item)));
+        this.add(name, std::move(entry));
+      }
+      archive_read_data_skip(reader);
+    }
+    archive_read_free(reader);
+    return std::String();
+  }
+
+  virtual const std::filesystem::path& root() const override { return this.file; }
+
+  virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) override
+  {
+    std::String key = This::keyOf(inside);
+    if (!this.directories.contains(key))
+      return std::toString(inside.string(), ": no such directory in ", this.file.filename().string());
+    for (const FileEntry& entry : this.directories[key])
+      entries.push_back(entry);
+    return std::String();
+  }
+
+  virtual u64 sizeOf(const std::filesystem::path& inside) override { return this.sizeUnder(This::keyOf(inside)); }
+
+  virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) override
+  {
+    std::String key = This::keyOf(inside);
+    std::ErrorCode ignored;
+    if (this.directories.contains(key))
+      std::filesystem::create_directories(target);
+    std::String error;
+    archive* reader = This::open(this.file, error);
+    if (!reader)
+      throw std::RuntimeError(error);
+    archive_entry* item = nullptr;
+    try
+    {
+      while (!job.cancelRequested.load())
+      {
+        i32 status = archive_read_next_header(reader, &item);
+        if (status == ARCHIVE_EOF)
+          break;
+        if (status < ARCHIVE_WARN)
+          throw std::RuntimeError(This::errorOf(reader));
+        std::String name = This::nameOf(item);
+        std::Optional<std::filesystem::path> to = This::below(name, key, target);
+        if (to)
+          this.write(reader, item, *to, job);
+      }
+    }
+    catch (const std::Exception&)
+    {
+      archive_read_free(reader);
+      throw;
+    }
+    archive_read_free(reader);
+  }
+
+private:
+  static constexpr u32 fileType = 0x8000;      // AE_IFREG
+  static constexpr u32 directoryType = 0x4000; // AE_IFDIR
+  static constexpr u32 linkType = 0xa000;      // AE_IFLNK
+
+  static archive* open(const std::filesystem::path& file, std::String& error)
+  {
+    archive* reader = archive_read_new();
+    archive_read_support_filter_all(reader);
+    archive_read_support_format_all(reader);
+    std::String text = file.string();
+    if (archive_read_open_filename(reader, text.c_str(), 1 << 16) != ARCHIVE_OK)
+    {
+      error = std::toString(file.filename().string(), ": ", This::errorOf(reader));
+      archive_read_free(reader);
+      return nullptr;
+    }
+    return reader;
+  }
+
+  static std::String errorOf(archive* reader)
+  {
+    const char* text = archive_error_string(reader);
+    return text ? std::String(text) : std::String("cannot read the archive");
+  }
+
+  // An entry's name as the index keys it: '/' between the parts, no "./" or '/' at the start or the end.
+  static std::String nameOf(archive_entry* item)
+  {
+    const char* utf8 = archive_entry_pathname_utf8(item);
+    const char* raw = utf8 ? utf8 : archive_entry_pathname(item);
+    std::String name;
+    std::StringView rest = raw ? std::StringView(raw) : std::StringView();
+    while (!rest.empty())
+    {
+      usize slash = rest.find('/');
+      std::StringView part = rest.substr(0, slash);
+      rest = slash == std::StringView::npos ? std::StringView() : rest.substr(slash + 1);
+      if (part.empty() || part == ".")
+        continue;
+      if (!name.empty())
+        name.push_back('/');
+      name << part;
+    }
+    return name;
+  }
+
+  // A path inside (relative to the archive) as the index keys it.
+  static std::String keyOf(const std::filesystem::path& inside)
+  {
+    std::String key;
+    for (const std::filesystem::path& part : inside)
+    {
+      std::String text = part.string();
+      if (text.empty() || text == "." || text == "/")
+        continue;
+      if (!key.empty())
+        key.push_back('/');
+      key << text;
+    }
+    return key;
+  }
+
+  // Where an entry named `name` goes when the entry `key` is copied to target: target itself, a path under
+  // it, or nowhere (the entry is not under key).
+  static std::Optional<std::filesystem::path> below(std::StringView name, std::StringView key,
+                                                    const std::filesystem::path& target)
+  {
+    std::StringView rest;
+    if (name == key)
+      return target;
+    if (key.empty())
+      rest = name;
+    else if (name.size() > key.size() && name.starts_with(key) && name[key.size()] == '/')
+      rest = name.substr(key.size() + 1);
+    else
+      return std::Optional<std::filesystem::path>();
+    std::filesystem::path result = target;
+    while (!rest.empty())
+    {
+      usize slash = rest.find('/');
+      std::StringView part = rest.substr(0, slash);
+      rest = slash == std::StringView::npos ? std::StringView() : rest.substr(slash + 1);
+      if (part == "..")
+        return std::Optional<std::filesystem::path>(); // never out of the target
+      result /= std::String(part);
+    }
+    return result;
+  }
+
+  // One entry of the archive (the reader is at its header) to its local path.
+  void write(archive* reader, archive_entry* item, const std::filesystem::path& to, FileJob& job)
+  {
+    u32 type = archive_entry_filetype(item);
+    std::ErrorCode ignored;
+    if (type == This::directoryType)
+    {
+      std::filesystem::create_directories(to);
+      return;
+    }
+    std::filesystem::create_directories(to.parent_path());
+    u64 size = u64(std::max(i64(archive_entry_size(item)), i64(0)));
+    if (std::filesystem::exists(std::filesystem::symlink_status(to, ignored)))
+    {
+      if (job.policy == ConflictPolicy::Skip)
+        return job.addDone(size);
+      if (std::filesystem::is_directory(std::filesystem::symlink_status(to)))
+        std::filesystem::remove_all(to);
+      else
+        std::filesystem::remove(to);
+    }
+    job.setCurrent(to.filename().string());
+    if (type == This::linkType)
+    {
+      const char* target = archive_entry_symlink(item);
+      if (target)
+        std::filesystem::create_symlink(std::filesystem::path(target), to);
+      return;
+    }
+    if (type != This::fileType)
+      return; // devices and pipes stay in the archive
+    std::String text = to.string();
+    std::OutFileStream out(text);
+    if (!out.is_open())
+      throw std::RuntimeError(std::toString("cannot write ", text));
+    const void* block = nullptr;
+    usize length = 0;
+    i64 offset = 0;
+    while (!job.cancelRequested.load())
+    {
+      i32 status = archive_read_data_block(reader, &block, &length, &offset);
+      if (status == ARCHIVE_EOF)
+        break;
+      if (status < ARCHIVE_WARN)
+        throw std::RuntimeError(This::errorOf(reader));
+      out.write((const char*)block, length);
+      job.addDone(length);
+    }
+    out.close();
+    if (!out)
+      throw std::RuntimeError(std::toString("cannot write ", text));
+    if ((archive_entry_perm(item) & 0x40) != 0)
+      std::filesystem::permissions(to, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add, ignored);
+  }
+
+  // An entry into its directory's listing, the directories above it made first when the archive has no
+  // entries of their own; a name met again (a tar updated by appending) replaces the earlier entry.
+  void add(const std::String& name, FileEntry entry)
+  {
+    usize slash = name.rfind('/');
+    std::String parent = slash == std::String::npos ? std::String() : name.substr(0, slash);
+    entry.name = slash == std::String::npos ? name : name.substr(slash + 1);
+    if (!this.directories.contains(parent))
+    {
+      FileEntry implied;
+      implied.isDirectory = true;
+      implied.modified = entry.modified;
+      this.add(parent, std::move(implied));
+    }
+    if (entry.isDirectory)
+      this.directories[name];
+    std::Vector<FileEntry>& siblings = this.directories[parent];
+    if (this.positions.contains(name))
+    {
+      siblings[this.positions[name]] = std::move(entry);
+      return;
+    }
+    this.positions[name] = siblings.size();
+    siblings.push_back(std::move(entry));
+  }
+
+  u64 sizeUnder(const std::String& key)
+  {
+    if (!this.directories.contains(key))
+    {
+      if (!this.positions.contains(key))
+        return 0;
+      usize slash = key.rfind('/');
+      std::String parent = slash == std::String::npos ? std::String() : key.substr(0, slash);
+      return this.directories[parent][this.positions[key]].size;
+    }
+    u64 total = 0;
+    std::Vector<std::String> children;
+    for (const FileEntry& entry : this.directories[key])
+      if (entry.isDirectory)
+        children.push_back(key.empty() ? entry.name : std::toString(key, "/", entry.name));
+      else
+        total += entry.size;
+    for (const std::String& child : children)
+      total += this.sizeUnder(child);
+    return total;
+  }
+
+  std::filesystem::path file;
+  std::HashMap<std::String, std::Vector<FileEntry>> directories; // by name inside, "" the top
+  std::HashMap<std::String, usize> positions;                    // every entry's place in its directory's list
+};
+
+std::SharedPtr<FileSystem> openArchive(const std::filesystem::path& file, std::String& error)
+{
+  std::SharedPtr<ArchiveFileSystem> opened = std::makeShared<ArchiveFileSystem>(file);
+  error = opened->index();
+  if (!error.empty())
+    return std::SharedPtr<FileSystem>();
+  return opened;
+}

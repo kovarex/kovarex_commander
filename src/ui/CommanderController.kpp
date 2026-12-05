@@ -195,6 +195,11 @@ private:
     if (!entry->isDirectory || entry->sizeKnown)
       return;
     std::filesystem::path directory = panel.getDirectory() / entry->name;
+    if (const std::SharedPtr<FileSystem>& archive = panel.getFileSystem())
+    {
+      panel.setDirectorySize(entry->name, archive->sizeOf(directory.lexically_relative(archive->root())));
+      return this.window.showPanel(side);
+    }
     std::SharedPtr<u64> size = std::makeShared<u64>(0);
     this.window.runInBackground([directory, size]() { *size = FileJob::sizeOf(directory); }, [&this, side, directory, size]()
     {
@@ -241,7 +246,47 @@ private:
     const Panel& panel = this.commander.activePanel();
     const FileEntry* entry = panel.current();
     if (entry && !entry->isDirectory)
-      this.window.openFile(panel.getDirectory() / entry->name, mode);
+      this.open(panel, *entry, mode);
+  }
+
+  // A file opens with its application; one in an archive is copied out to the temporary directory first.
+  void open(const Panel& panel, const FileEntry& entry, OpenMode mode)
+  {
+    std::filesystem::path file = panel.getDirectory() / entry.name;
+    const std::SharedPtr<FileSystem>& archive = panel.getFileSystem();
+    if (!archive)
+      return this.window.openFile(file, mode);
+    if (this.jobRunning)
+      return;
+    std::filesystem::path temporary = std::filesystem::temp_directory_path() / "kovarex-commander" /
+                                      archive->root().filename() / file.lexically_relative(archive->root());
+    std::ErrorCode error;
+    std::filesystem::create_directories(temporary.parent_path(), error);
+    if (error)
+      return this.window.showMessage(std::toString(temporary.parent_path().string(), ": ", error.message()));
+    std::Vector<std::filesystem::path> sources{file};
+    std::SharedPtr<FileJob> job = std::makeShared<FileJob>(JobKind::Copy, sources, temporary);
+    job->from = archive;
+    this.jobRunning = true;
+    this.window.runJob(job, [&this, job, temporary, mode]()
+    {
+      this.jobRunning = false;
+      std::String failure = job->error();
+      if (!failure.empty())
+        return this.window.showMessage(failure);
+      if (!job->cancelRequested.load())
+        this.window.openFile(temporary, mode);
+    });
+  }
+
+  // The archive the active panel shows, said to be read-only; false for a local directory.
+  bool readOnly()
+  {
+    const std::SharedPtr<FileSystem>& archive = this.commander.activePanel().getFileSystem();
+    if (archive)
+      this.window.showMessage(std::toString(archive->root().filename().string(),
+                                            " is read-only: archives can only be copied out yet"));
+    return bool(archive);
   }
 
   // F5 and F6: the target, the other panel's directory unless edited, is asked first (a relative path is the
@@ -249,15 +294,18 @@ private:
   void transfer(JobKind kind)
   {
     std::Vector<std::filesystem::path> sources = this.sources();
-    if (sources.empty() || this.jobRunning)
+    if (sources.empty() || this.jobRunning || (kind == JobKind::Move && this.readOnly()))
       return;
     std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Move ", This::describe(sources), " to:");
     std::String initial = this.commander.otherPanel().getDirectory().string();
     std::filesystem::path base = this.commander.activePanel().getDirectory();
-    this.window.askText(title, initial, [&this, kind, sources, base](std::String target)
+    std::SharedPtr<FileSystem> archive = this.commander.activePanel().getFileSystem();
+    this.window.askText(title, initial, [&this, kind, sources, base, archive](std::String target)
     {
       std::filesystem::path to(target);
-      this.start(std::makeShared<FileJob>(kind, sources, to.is_absolute() ? to : base / to));
+      std::SharedPtr<FileJob> job = std::makeShared<FileJob>(kind, sources, to.is_absolute() ? to : base / to);
+      job->from = archive;
+      this.start(job);
     });
   }
 
@@ -265,7 +313,7 @@ private:
   {
     const Panel& panel = this.commander.activePanel();
     const FileEntry* entry = panel.current();
-    if (!entry || entry->isParentLink() || this.jobRunning)
+    if (!entry || entry->isParentLink() || this.jobRunning || this.readOnly())
       return;
     std::filesystem::path source = panel.getDirectory() / entry->name;
     this.window.askText("Rename to:", entry->name, [&this, source](std::String name)
@@ -280,6 +328,8 @@ private:
 
   void newFolder()
   {
+    if (this.readOnly())
+      return;
     this.window.askText("New folder:", "", [&this](std::String name)
     {
       if (name.empty())
@@ -298,7 +348,7 @@ private:
   void remove(JobKind kind)
   {
     std::Vector<std::filesystem::path> sources = this.sources();
-    if (sources.empty() || this.jobRunning)
+    if (sources.empty() || this.jobRunning || this.readOnly())
       return;
     std::String question = std::toString(kind == JobKind::Trash ? "Move " : "Delete ", This::describe(sources),
                                          kind == JobKind::Trash ? " to the trash?" : " for good? This cannot be undone.");
@@ -354,13 +404,15 @@ private:
     this.window.showMessage(std::toString(done[usize(job.kind)], " ", job.doneItems.load(), " of ", job.sources.size()));
   }
 
-  // A directory opens in the panel, a file with the system's application.
+  // A directory or an archive opens in the panel, a file with the system's application.
   void enter(Side side)
   {
     Panel& panel = this.commander.panel(side);
     const FileEntry* entry = panel.current();
-    if (entry && !entry->isDirectory)
-      return this.window.openFile(panel.getDirectory() / entry->name, OpenMode::Default);
+    if (entry && !entry->isDirectory && !panel.opensAsDirectory(*entry))
+      return this.open(panel, *entry, OpenMode::Default);
+    if (entry && panel.opensAsDirectory(*entry))
+      return panel.enter() ? this.window.showPanel(side) : this.window.showMessage(panel.error());
     this.showIf(side, panel.enter());
   }
 

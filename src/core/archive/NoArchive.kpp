@@ -1,0 +1,8 @@
+requires config::platform != Platform::Linux;
+
+// Archives come with libarchive, which only Linux's build links yet.
+std::SharedPtr<FileSystem> openArchive(const std::filesystem::path& file, std::String& error)
+{
+  error = std::toString(file.filename().string(), ": archives open only on Linux yet");
+  return std::SharedPtr<FileSystem>();
+}
