@@ -34,15 +34,13 @@ kpp --test                              # run the tests
 
 ## Downloads
 
-Released versions are on the [releases page](https://github.com/kovarex/kovarex_commander/releases): a zip
-and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later). Every green commit's build
-is also kept for 14 days as an artifact of its [ci run](https://github.com/kovarex/kovarex_commander/actions/workflows/ci.yml).
+The newest build is always the [latest release](https://github.com/kovarex/kovarex_commander/releases/latest):
+a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later).
 
 ## CI and releases
 
-- `.github/workflows/ci.yml`: every push to main and every pull request runs `kpp --test` and `kpp release`
-  on Linux and Windows.
-- `.github/workflows/release.yml`: pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`)
-  tests, packages and publishes the release "kovarex commander 0.1.0". A tag with a dash (`v0.2.0-beta1`)
-  is published as a pre-release.
-- `.github/kpp-version` is the kpp release both use; change it to move to a newer kpp.
+`.github/workflows/ci.yml` runs `kpp --test`, builds the release configuration and packages it on Linux and
+Windows for every push to main and every pull request. Every green push to main publishes the packages as
+the release "kovarex commander 0.1.N" (`VERSION` holds 0.1; N is the number of commits), marked Latest.
+A pull request's packages are kept as its run's artifacts for 14 days. `.github/kpp-version` is the kpp
+release CI uses; change it to move to a newer kpp.

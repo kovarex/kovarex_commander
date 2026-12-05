@@ -1,5 +1,5 @@
 # Installs kpp, the version named in .github/kpp-version, from kovarex/kpp's public releases (no
-# token needed), and puts it on PATH. Bump that file to move CI and releases to a newer kpp.
+# token needed), and puts it on PATH. Bump that file to move CI (and so the releases) to a newer kpp.
 # - Linux: kpp-VERSION-linux-x86_64.tar.gz, plus the system's clang 19 and lld (KPP_CLANG), which the
 #   Linux release needs (Ubuntu 24.04's default clang is 18).
 # - Windows: kpp-VERSION.zip, which brings its own clang and lld: no Visual Studio is used.

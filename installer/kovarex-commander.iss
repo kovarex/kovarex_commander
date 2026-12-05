@@ -1,10 +1,10 @@
-; The Windows installer, built by release.yml with Inno Setup 6 (preinstalled on windows-2022 runners):
+; The Windows installer, built by ci.yml with Inno Setup 6 (preinstalled on windows-2022 runners):
 ;   ISCC /DVersion=X /DNumericVersion=A.B.C /DSource=<folder with kovarex-commander.exe> /O<output> kovarex-commander.iss
 ; Installs into Program Files\kovarex commander and, as a task chosen by default, puts that folder on
 ; the system PATH; the uninstaller takes it off again. No Start menu entry yet: the program is a
 ; console view until the native UI lands, then it gets a shortcut.
 #ifndef Version
-  #error built by release.yml, which passes /DVersion, /DNumericVersion and /DSource
+  #error built by ci.yml, which passes /DVersion, /DNumericVersion and /DSource
 #endif
 
 [Setup]

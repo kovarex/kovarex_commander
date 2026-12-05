@@ -1,7 +1,14 @@
-# Builds kovarex commander and runs its tests (kpp --test) on Linux and Windows, for every push to
-# main and every pull request. Each run also builds the release configuration and keeps it as the
-# run's artifact (14 days), so any green commit can be downloaded from its run page.
-# Releases with packages are release.yml's job.
+# Builds kovarex commander, runs its tests (kpp --test) and packages it on Linux and Windows, for every
+# push to main and every pull request. Every green push to main publishes the packages as a numbered
+# GitHub release marked Latest (kovarex, 2026-12-05: "every green push to main", as kpp does), so
+# https://github.com/kovarex/kovarex_commander/releases/latest is always the newest green main:
+#   kovarex-commander-VERSION-linux-x86_64.tar.gz   the program and README, unpack anywhere
+#   kovarex-commander-VERSION-windows-x64.zip       the same for Windows
+#   kovarex-commander-VERSION-setup.exe             the Windows installer (installer/kovarex-commander.iss)
+# VERSION is the VERSION file's MAJOR.MINOR and the number of commits on main: 0.1.42. A red run
+# publishes nothing. Pull requests and runs by hand keep the packages as the run's artifacts (14 days).
+# The Linux build is made on Ubuntu 24.04 and needs glibc 2.39 or later (Ubuntu 24.04, Debian 13,
+# Fedora 40, Arch).
 name: ci
 
 on:
@@ -13,26 +20,46 @@ on:
 permissions:
   contents: read
 
-# A pull request's newer push cancels its older run; pushes to main each finish.
+# One run at a time per branch. A push run that has started finishes, so a green one publishes; of
+# the pushes waiting behind it only the newest runs. A pull request's newer push cancels its older run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: linux, os: ubuntu-24.04, exe: kovarex-commander }
-          - { name: windows, os: windows-2022, exe: kovarex-commander.exe }
-          # macOS: kpp has a macos-arm64 release; add { name: macos, os: macos-15, ... } and its
-          # download in install-kpp once the AppKit layer exists.
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: windows-2022 }
+          # macOS: kpp has a macos-arm64 release; add { name: macos, os: macos-15 } and its download
+          # in install-kpp once the AppKit layer exists.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
+      # The whole history: the version counts its commits.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # NUMERIC is the installer's file version: the version without a pull request's suffix.
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          base=$(tr -d ' \r\n' < VERSION)
+          numeric="$base.$(git rev-list --count HEAD)"
+          version="$numeric"
+          [ "$GITHUB_EVENT_NAME" != pull_request ] || version="$numeric-pr${{ github.event.pull_request.number }}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NUMERIC=$numeric" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version $version"
 
       - uses: ./.github/actions/install-kpp
 
@@ -42,20 +69,71 @@ jobs:
 
       - name: Release build
         shell: bash
-        run: |
-          kpp release
-          test -f "build/release/${{ matrix.exe }}"
+        run: kpp release
 
-      # The program runs and shows the checkout's directory.
-      - name: Smoke run
-        shell: bash
+      # The program runs from its package and shows the checkout's directory.
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         run: |
-          "build/release/${{ matrix.exe }}" . | tee run.txt
-          grep -q "README" run.txt
+          name="kovarex-commander-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp build/release/kovarex-commander README.md "dist/$name/"
+          "dist/$name/kovarex-commander" . | tee run.txt
+          grep -q README run.txt
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "kovarex-commander-$env:VERSION-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item build\release\kovarex-commander.exe, README.md $stage
+          $out = & "$stage\kovarex-commander.exe" . | Out-String
+          $out
+          if ($LASTEXITCODE -ne 0) { throw "kovarex-commander.exe exited with $LASTEXITCODE" }
+          if ($out -notmatch 'README') { throw 'the program did not list README' }
+          Compress-Archive -Path $stage -DestinationPath "dist\$name.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'choco install innosetup failed' }
+          }
+          & $iscc /Q "/DVersion=$env:VERSION" "/DNumericVersion=$env:NUMERIC" "/DSource=$((Resolve-Path $stage).Path)" "/O$((Resolve-Path dist).Path)" installer\kovarex-commander.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          Remove-Item -Recurse -Force $stage
+          Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kovarex-commander-${{ matrix.name }}
-          path: build/release/${{ matrix.exe }}
+          name: packages-${{ matrix.name }}
+          path: dist/*
           retention-days: 14
           if-no-files-found: error
+
+  # Only after every build job is green, and only for a push to main.
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          ls -l dist
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "kovarex commander $VERSION" --generate-notes --latest
