@@ -41,6 +41,8 @@ a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or la
 
 `.github/workflows/ci.yml` runs `kpp --test`, builds the release configuration and packages it on Linux and
 Windows for every push to main and every pull request. Every green push to main publishes the packages as
-the release "kovarex commander 0.1.N" (`VERSION` holds 0.1; N is the number of commits), marked Latest.
+the release "kovarex commander X.Y.Z", marked Latest. The version works as kpp's (`tools/version.sh`): X.Y is
+the `VERSION` file, changed by hand to start a new version, and Z counts the commits since `VERSION` last
+changed, so the commit that changes it is X.Y.0.
 A pull request's packages are kept as its run's artifacts for 14 days. `.github/kpp-version` is the kpp
 release CI uses; change it to move to a newer kpp.
