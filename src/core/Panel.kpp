@@ -1,0 +1,210 @@
+// One side of the commander: a directory's listing, the cursor in it, the selection and the sort order.
+// It knows nothing of how it is drawn, so the console view and a later GUI share it.
+class Panel
+{
+public:
+  Panel(std::filesystem::path directory) { this.load(directory); }
+
+  // Lists the directory and puts the cursor on the first entry. On an error (a missing directory, no
+  // permission) the panel keeps its old listing and the error's text is in error().
+  bool load(std::filesystem::path directory)
+  {
+    std::Vector<FileEntry> listed;
+    std::filesystem::path absolute;
+    try
+    {
+      absolute = std::filesystem::absolute(directory).lexically_normal();
+      if (absolute.has_relative_path() && absolute.filename().empty())
+        absolute = absolute.parent_path();
+      if (absolute.has_relative_path())
+      {
+        FileEntry& parent = listed.emplace_back();
+        parent.name = "..";
+        parent.isDirectory = true;
+      }
+      for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
+        listed.push_back(This::entryOf(item));
+    }
+    catch (const std::filesystem::filesystem_error& failure)
+    {
+      this.errorText = failure.what();
+      return false;
+    }
+    this.directory = absolute;
+    this.entries = std::move(listed);
+    this.errorText.clear();
+    this.cursor = 0;
+    this.sort();
+    return true;
+  }
+
+  bool reload()
+  {
+    std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
+    if (!this.load(this.directory))
+      return false;
+    this.moveCursorTo(current);
+    return true;
+  }
+
+  // Opens the directory under the cursor; on "..", goes to the parent and puts the cursor on the directory
+  // it came from, as Total Commander does. Returns false for a file (nothing to enter) or an error.
+  bool enter()
+  {
+    if (this.entries.empty())
+      return false;
+    const FileEntry& entry = this.entries[this.cursor];
+    if (entry.isParentLink())
+      return this.goUp();
+    if (!entry.isDirectory)
+      return false;
+    return this.load(this.directory / entry.name);
+  }
+
+  bool goUp()
+  {
+    if (!this.directory.has_relative_path())
+      return false;
+    std::String from = this.directory.filename().string();
+    if (!this.load(this.directory.parent_path()))
+      return false;
+    this.moveCursorTo(from);
+    return true;
+  }
+
+  void moveCursor(i64 delta)
+  {
+    if (this.entries.empty())
+      return;
+    i64 target = std::clamp(i64(this.cursor) + delta, i64(0), i64(this.entries.size()) - 1);
+    this.cursor = usize(target);
+  }
+
+  void moveCursorTo(std::StringView name)
+  {
+    for (usize i = 0; i < this.entries.size(); ++i)
+      if (this.entries[i].name == name)
+      {
+        this.cursor = i;
+        return;
+      }
+  }
+
+  // Insert in Total Commander: toggles the entry under the cursor (never "..") and moves down.
+  void toggleSelection()
+  {
+    if (this.entries.empty())
+      return;
+    FileEntry& entry = this.entries[this.cursor];
+    if (!entry.isParentLink())
+      entry.selected = !entry.selected;
+    this.moveCursor(1);
+  }
+
+  // Clicking the active column again reverses it; another column sorts ascending.
+  void sortBy(SortMode mode)
+  {
+    if (mode == this.sortMode)
+      this.descending = !this.descending;
+    else
+    {
+      this.sortMode = mode;
+      this.descending = false;
+    }
+    std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
+    this.sort();
+    this.moveCursorTo(current);
+  }
+
+  std::Vector<const FileEntry*> selection() const
+  {
+    std::Vector<const FileEntry*> result;
+    for (const FileEntry& entry : this.entries)
+      if (entry.selected)
+        result.push_back(&entry);
+    return result;
+  }
+
+  const FileEntry* current() const { return this.entries.empty() ? nullptr : &this.entries[this.cursor]; }
+  const std::filesystem::path& getDirectory() const { return this.directory; }
+  const std::Vector<FileEntry>& getEntries() const { return this.entries; }
+  usize getCursor() const { return this.cursor; }
+  SortMode getSortMode() const { return this.sortMode; }
+  bool isDescending() const { return this.descending; }
+  const std::String& error() const { return this.errorText; }
+
+private:
+  static FileEntry entryOf(const std::filesystem::directory_entry& item)
+  {
+    FileEntry entry;
+    entry.name = item.path().filename().string();
+    entry.isSymlink = item.is_symlink();
+    // A link to a directory is listed as a directory, as Total Commander does; a broken link as a file.
+    std::ErrorCode ignored;
+    entry.isDirectory = std::filesystem::is_directory(item.path(), ignored);
+    if (!entry.isDirectory)
+      entry.size = item.is_regular_file() ? item.file_size() : 0;
+    entry.modified = item.last_write_time();
+    return entry;
+  }
+
+  // ".." first, then directories, then files, as Total Commander lists them; the sort column orders each
+  // group, by name where it ties (directories have no size or extension of their own).
+  void sort()
+  {
+    SortMode mode = this.sortMode;
+    bool descending = this.descending;
+    std::stableSort(this.entries.begin(), this.entries.end(), [mode, descending](const FileEntry& a, const FileEntry& b)
+    {
+      if (a.isParentLink() != b.isParentLink())
+        return a.isParentLink();
+      if (a.isDirectory != b.isDirectory)
+        return a.isDirectory;
+      bool byName = a.isDirectory && (mode == SortMode::Size || mode == SortMode::Extension);
+      i32 order = This::compare(a, b, byName ? SortMode::Name : mode);
+      if (order == 0 && mode != SortMode::Name)
+        order = This::compareText(a.name, b.name);
+      return descending ? order > 0 : order < 0;
+    });
+  }
+
+  static i32 compare(const FileEntry& a, const FileEntry& b, SortMode mode)
+  {
+    switch (mode)
+    {
+      case SortMode::Name:
+        return This::compareText(a.name, b.name);
+      case SortMode::Extension:
+        return This::compareText(a.extension(), b.extension());
+      case SortMode::Size:
+        return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+      case SortMode::Time:
+        return a.modified < b.modified ? -1 : a.modified > b.modified ? 1 : 0;
+    }
+  }
+
+  // Case-insensitive for ASCII letters, then by bytes, so the order is the same on every platform.
+  static i32 compareText(std::StringView a, std::StringView b)
+  {
+    usize length = std::min(a.size(), b.size());
+    for (usize i = 0; i < length; ++i)
+    {
+      char x = This::lower(a[i]);
+      char y = This::lower(b[i]);
+      if (x != y)
+        return u8(x) < u8(y) ? -1 : 1;
+    }
+    if (a.size() != b.size())
+      return a.size() < b.size() ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+
+  static char lower(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
+
+  std::filesystem::path directory;
+  std::Vector<FileEntry> entries;
+  usize cursor = 0;
+  SortMode sortMode = SortMode::Name;
+  bool descending = false;
+  std::String errorText;
+};

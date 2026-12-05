@@ -1,0 +1,7 @@
+// One of the commander's two panels.
+enum class Side : u8
+{
+  { Left, Right }
+
+  Side other() const { return this == Left ? Right : Left; }
+};

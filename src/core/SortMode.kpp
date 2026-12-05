@@ -1,0 +1,8 @@
+// The column a panel's entries are sorted by, as Total Commander's column headers.
+enum class SortMode : u8
+{
+  Name,
+  Extension,
+  Size,
+  Time
+};

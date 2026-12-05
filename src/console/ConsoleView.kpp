@@ -1,0 +1,80 @@
+// The first view of the commander: both panels side by side as text, Total Commander's columns
+// (name, extension, size, date) in each. It only draws; the GUI that replaces it draws the same Panel.
+namespace ConsoleView
+{
+  // The two panels in `width` columns of text, at most `rows` entries each.
+  std::String render(const Commander& commander, usize width, usize rows)
+  {
+    usize half = (width - 3) / 2;
+    Side active = commander.activeSide();
+    std::Vector<std::String> left = ConsoleView::panelLines(commander.panel(Side::Left), half, rows, active == Side::Left);
+    std::Vector<std::String> right = ConsoleView::panelLines(commander.panel(Side::Right), half, rows, active == Side::Right);
+    std::String out;
+    for (usize i = 0; i < left.size(); ++i)
+      out << left[i] << " | " << right[i] << "\n";
+    return out;
+  }
+
+  // A panel as lines of exactly `width` characters: its path, a header, its entries, padded to `rows`.
+  std::Vector<std::String> panelLines(const Panel& panel, usize width, usize rows, bool active)
+  {
+    std::Vector<std::String> lines;
+    std::String title = std::toString(active ? "> " : "  ", panel.getDirectory().string());
+    lines.push_back(ConsoleView::fit(title, width));
+    usize nameWidth = width - ConsoleView::FIXED_COLUMNS;
+    lines.push_back(ConsoleView::fit(std::toString("  ", std::alignLeft("Name", nameWidth), " Ext   ",
+                                                   std::alignRight("Size", 10), " Date            "), width));
+    const std::Vector<FileEntry>& entries = panel.getEntries();
+    usize first = panel.getCursor() >= rows ? panel.getCursor() - rows + 1 : 0;
+    for (usize i = first; i < entries.size() && i < first + rows; ++i)
+    {
+      std::String line = ConsoleView::entryLine(entries[i], nameWidth);
+      std::String marker = i == panel.getCursor() ? (active ? ">" : "-") : " ";
+      lines.push_back(ConsoleView::fit(std::toString(marker, line), width));
+    }
+    if (!panel.error().empty())
+      lines.push_back(ConsoleView::fit(std::toString("! ", panel.error()), width));
+    while (lines.size() < rows + 2)
+      lines.push_back(ConsoleView::fit("", width));
+    return lines;
+  }
+
+  // " name       ext   size  date", a directory's name in brackets and "<DIR>" for its size, as Total Commander.
+  std::String entryLine(const FileEntry& entry, usize nameWidth)
+  {
+    std::String name;
+    std::StringView extension = entry.extension();
+    if (entry.isDirectory)
+      name = std::toString("[", entry.name, "]");
+    else if (!extension.empty())
+      name = std::String(std::StringView(entry.name).substr(0, entry.name.size() - extension.size() - 1));
+    else
+      name = entry.name;
+    std::String text;
+    text << (entry.selected ? "*" : " ") << ConsoleView::fit(name, nameWidth) << " " << ConsoleView::fit(extension, 5) << " ";
+    if (entry.isParentLink())
+      return text << std::alignRight("<UP>", 10);
+    text << std::alignRight(entry.isDirectory ? std::String("<DIR>") : Format::size(entry.size), 10);
+    return text << " " << Format::time(entry.modified);
+  }
+
+  // The text cut or padded to `width` characters (code points: wide characters count as one for now).
+  std::String fit(std::StringView text, usize width)
+  {
+    std::String out;
+    usize count = 0;
+    for (u32 codePoint : std::utf8CodePoints(text))
+    {
+      if (count == width)
+        break;
+      std::appendUtf8(out, codePoint);
+      ++count;
+    }
+    for (; count < width; ++count)
+      out << " ";
+    return out;
+  }
+
+  // Marker, selection mark and the spaces and columns after the name: " ext   " (7), size (10), " date" (17).
+  const usize FIXED_COLUMNS = 2 + 7 + 10 + 17;
+}

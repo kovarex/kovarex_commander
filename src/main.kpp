@@ -1,0 +1,11 @@
+// kovarex commander: `kovarex-commander [LEFT] [RIGHT]` shows the two directories (the current one by
+// default) side by side. The interactive UI comes with the GUI; this is the core's first view.
+i32 main(i32 argc, char** argv)
+{
+  std::filesystem::path left = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::current_path();
+  std::filesystem::path right = argc > 2 ? std::filesystem::path(argv[2]) : left;
+  Commander commander(left, right);
+  usize longest = std::max(commander.panel(Side::Left).getEntries().size(), commander.panel(Side::Right).getEntries().size());
+  std::print(ConsoleView::render(commander, 160, std::min(longest, usize(40))));
+  return 0;
+}
