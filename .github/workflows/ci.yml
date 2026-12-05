@@ -154,11 +154,11 @@ jobs:
           tar -xzf linux/kovarex-commander-$VERSION-linux-x86_64.tar.gz -C linux
           dir="linux/kovarex-commander-$VERSION-linux-x86_64"
           packaging/arch/build-repo.sh "$pkgver" "$dir/kovarex-commander" "$dir/README.md" pacman
-          # The repository installs it: pacman with no other repository than this one.
-          sed -i '/^\[core\]/,$d' /etc/pacman.conf
+          # The repository installs it as a user's pacman.conf would, beside Arch's own repositories,
+          # which bring its dependencies (gtk4); the console view needs no display.
           printf '\n[kovarex-commander]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$PWD/pacman" >> /etc/pacman.conf
-          pacman -Sy --noconfirm kovarex-commander
-          kovarex-commander /usr/share/doc | grep -q kovarex-commander
+          pacman -Syu --noconfirm kovarex-commander
+          kovarex-commander --console /usr/share/doc | grep -q kovarex-commander
 
       - uses: actions/upload-artifact@v4
         with:
