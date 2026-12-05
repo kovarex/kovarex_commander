@@ -9,4 +9,8 @@ public:
   virtual void showActive(Side side) = 0;          // the focus went to this panel
   virtual usize pageRows(Side side) = 0;           // how many rows PageUp and PageDown move
   virtual void close() = 0;
+  // The system opens the file: its associated application (a program runs), or the text editor. A failure
+  // is the window's to show.
+  virtual void openFile(const std::filesystem::path& file, OpenMode mode) = 0;
+  virtual void showMessage(std::StringView text) = 0; // a line in the status bar until the next key
 };

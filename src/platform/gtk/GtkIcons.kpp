@@ -1,0 +1,50 @@
+requires config::platform == Platform::Linux;
+
+// The icons left of the names, from the icon theme by content type as the desktop's file managers show them.
+// A file's type is guessed from its name alone (no file is read), once per extension: a cell bound while
+// scrolling costs a hash lookup, and the startup none, as only the rows on screen are bound.
+namespace GtkIcons
+{
+  GIcon* of(const FileEntry& entry)
+  {
+    if (entry.isParentLink())
+      return GtkIcons::named("go-up");
+    if (entry.isDirectory)
+      return GtkIcons::ofType("inode/directory");
+    std::StringView extension = entry.extension();
+    if (extension.empty())
+      return GtkIcons::ofType(entry.isExecutable ? "application/x-executable" : "application/octet-stream");
+    std::String key = std::toString(".", extension);
+    for (char& c : key)
+      if (c >= 'A' && c <= 'Z')
+        c = char(c - 'A' + 'a');
+    GIcon*& icon = GtkIcons::byExtension[key];
+    if (icon)
+      return icon;
+    gboolean uncertain = 0;
+    std::String name = std::toString("x", key);
+    gchar* type = g_content_type_guess(name.c_str(), nullptr, 0, &uncertain);
+    icon = GtkIcons::ofType(type);
+    g_free(type);
+    return icon;
+  }
+
+  GIcon* ofType(const char* contentType)
+  {
+    GIcon*& icon = GtkIcons::byType[std::String(contentType)];
+    if (!icon)
+      icon = g_content_type_get_icon(contentType);
+    return icon;
+  }
+
+  GIcon* named(const char* name)
+  {
+    GIcon*& icon = GtkIcons::byType[std::toString("icon:", name)];
+    if (!icon)
+      icon = g_themed_icon_new(name);
+    return icon;
+  }
+
+  std::HashMap<std::String, GIcon*> byExtension; // ".sgf": the icon of the type its name says
+  std::HashMap<std::String, GIcon*> byType;      // "inode/directory", "icon:go-up"
+}

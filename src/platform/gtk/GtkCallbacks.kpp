@@ -4,12 +4,16 @@ requires config::platform == Platform::Linux;
 extern "C" void gtkPanelSetupCell(GtkSignalListItemFactory*, GObject* cell, gpointer data)
 {
   GtkColumnBinding& binding = *(GtkColumnBinding*)data;
+  if (binding.isIcon)
+    return binding.view->setupIconCell((GtkColumnViewCell*)cell);
   binding.view->setupCell((GtkColumnViewCell*)cell, binding.column);
 }
 
 extern "C" void gtkPanelBindCell(GtkSignalListItemFactory*, GObject* cell, gpointer data)
 {
   GtkColumnBinding& binding = *(GtkColumnBinding*)data;
+  if (binding.isIcon)
+    return binding.view->bindIconCell((GtkColumnViewCell*)cell);
   binding.view->bindCell((GtkColumnViewCell*)cell, binding.column);
 }
 

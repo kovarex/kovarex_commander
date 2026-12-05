@@ -162,7 +162,10 @@ private:
     std::ErrorCode ignored;
     entry.isDirectory = std::filesystem::is_directory(item.path(), ignored);
     if (!entry.isDirectory)
+    {
       entry.size = item.is_regular_file() ? item.file_size() : 0;
+      entry.isExecutable = (item.status().permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
+    }
     entry.modified = item.last_write_time();
     return entry;
   }

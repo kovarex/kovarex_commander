@@ -26,7 +26,12 @@ The model, a native window on Linux and a text view.
 - `src/console/`: `ConsoleView` prints both panels side by side in Total Commander's columns.
 - `tests/`: the model's and the controller's tests, on directory trees made under the temporary directory.
 
-Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory, Backspace goes up; Tab
+Each entry has its type's icon from the desktop's icon theme (by content type, guessed from the name). Enter
+on a file opens it with the application the system associates with its type (xdg-mime, `~/.config/mimeapps.list`:
+`xdg-mime default sabaki.desktop application/x-go-sgf` makes Enter on an .sgf open Sabaki); an executable
+program or script runs.
+
+Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory or file, Backspace goes up; Tab
 switches panels; Insert marks an entry (red) and moves down; Ctrl+R reloads; F10 or Ctrl+Q quits. Clicking a
 column header sorts by it, a double click opens.
 

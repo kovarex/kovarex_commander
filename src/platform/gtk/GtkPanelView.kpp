@@ -22,6 +22,7 @@ public:
     gtk_single_selection_set_can_unselect(this.selection, 0);
     this.view = gtk_column_view_new((GtkSelectionModel*)this.selection);
     gtk_column_view_set_reorderable((GtkColumnView*)this.view, 0);
+    this.addIconColumn();
     for (SortMode column : SortMode::values)
       this.addColumn(column);
     gtkConnect(this.selection, "notify::selected", (GCallback)gtkPanelSelected, &this);
@@ -109,32 +110,43 @@ public:
       this.sampleCell = label;
   }
 
+  void setupIconCell(GtkColumnViewCell* cell)
+  {
+    GtkWidget* icon = gtk_image_new();
+    gtk_image_set_pixel_size((GtkImage*)icon, 16);
+    gtk_column_view_cell_set_child(cell, icon);
+  }
+
   // A cell shows the entry of its row: GTK binds only the rows on screen, and again as they scroll in.
   void bindCell(GtkColumnViewCell* cell, SortMode column)
   {
-    GtkLabel* label = (GtkLabel*)gtk_column_view_cell_get_child(cell);
-    const std::Vector<FileEntry>& entries = this.panel().getEntries();
-    usize row = gtk_column_view_cell_get_position(cell);
-    if (row >= entries.size())
+    const FileEntry* entry = this.entryOf(cell);
+    if (!entry)
       return;
-    const FileEntry& entry = entries[row];
+    GtkWidget* label = gtk_column_view_cell_get_child(cell);
     std::String text;
     switch (column)
     {
       case SortMode::Name:
-        text = Format::name(entry);
+        text = Format::name(*entry);
       case SortMode::Extension:
-        text = std::String(entry.extension());
+        text = std::String(entry->extension());
       case SortMode::Size:
-        text = Format::sizeColumn(entry);
+        text = Format::sizeColumn(*entry);
       case SortMode::Time:
-        text = Format::timeColumn(entry);
+        text = Format::timeColumn(*entry);
     }
-    gtk_label_set_text(label, text.c_str());
-    if (entry.selected)
-      gtk_widget_add_css_class((GtkWidget*)label, "kc-marked");
+    gtk_label_set_text((GtkLabel*)label, text.c_str());
+    if (entry->selected)
+      gtk_widget_add_css_class(label, "kc-marked");
     else
-      gtk_widget_remove_css_class((GtkWidget*)label, "kc-marked");
+      gtk_widget_remove_css_class(label, "kc-marked");
+  }
+
+  void bindIconCell(GtkColumnViewCell* cell)
+  {
+    if (const FileEntry* entry = this.entryOf(cell))
+      gtk_image_set_from_gicon((GtkImage*)gtk_column_view_cell_get_child(cell), GtkIcons::of(*entry));
   }
 
   // GTK moved the selection (a click on a row): the panel's cursor follows.
@@ -170,11 +182,30 @@ public:
 private:
   const Panel& panel() const { return this.owner.commander.panel(this.side); }
 
+  const FileEntry* entryOf(GtkColumnViewCell* cell) const
+  {
+    const std::Vector<FileEntry>& entries = this.panel().getEntries();
+    usize row = gtk_column_view_cell_get_position(cell);
+    return row < entries.size() ? &entries[row] : nullptr;
+  }
+
+  // The icon column, left of the name: no title, no sorting, as wide as its icon.
+  void addIconColumn()
+  {
+    GtkColumnBinding& binding = this.bindings.emplace_back(&this, SortMode::Name, true);
+    GtkListItemFactory* factory = gtk_signal_list_item_factory_new();
+    gtkConnect(factory, "setup", (GCallback)gtkPanelSetupCell, &binding);
+    gtkConnect(factory, "bind", (GCallback)gtkPanelBindCell, &binding);
+    GtkColumnViewColumn* column = gtk_column_view_column_new(nullptr, factory);
+    gtk_column_view_column_set_fixed_width(column, 28);
+    gtk_column_view_append_column((GtkColumnView*)this.view, column);
+  }
+
   // A column whose header sorts: its GtkCustomSorter compares nothing (the model is not sorted by GTK), so a
   // click only changes the header's arrow, which sorted() hands to the panel.
   void addColumn(SortMode column)
   {
-    GtkColumnBinding& binding = this.bindings.emplace_back(&this, column);
+    GtkColumnBinding& binding = this.bindings.emplace_back(&this, column, false);
     GtkListItemFactory* factory = gtk_signal_list_item_factory_new();
     gtkConnect(factory, "setup", (GCallback)gtkPanelSetupCell, &binding);
     gtkConnect(factory, "bind", (GCallback)gtkPanelBindCell, &binding);

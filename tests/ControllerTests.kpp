@@ -8,6 +8,12 @@ public:
   virtual void showActive(Side side) override { this.calls.push_back(std::toString("active ", side)); }
   virtual usize pageRows(Side) override { return 3; }
   virtual void close() override { this.closed = true; }
+  virtual void showMessage(std::StringView text) override { this.calls.push_back(std::toString("message ", text)); }
+
+  virtual void openFile(const std::filesystem::path& file, OpenMode mode) override
+  {
+    this.calls.push_back(std::toString("open ", file.filename().string(), " ", mode));
+  }
 
   std::Vector<std::String> calls;
   bool closed = false;
@@ -62,6 +68,17 @@ suite Controller
     check(window.calls[window.calls.size() - 2] == "row Left 4");
     controller.handleKey(Key::Quit);
     check(window.closed);
+  }
+
+  test EnterOnFileOpensIt : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::End);
+    controller.handleKey(Key::Enter);
+    check(window.calls.back() == "open zeta.txt Default");
+    check(commander.panel(Side::Left).getDirectory() == this.root);
   }
 
   test ClickFocusesAndHeaderSorts : TemporaryTree

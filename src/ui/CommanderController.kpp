@@ -25,7 +25,7 @@ public:
       case Key::End:
         this.moveCursor(i64(panel.getEntries().size()));
       case Key::Enter:
-        this.showIf(side, panel.enter());
+        this.enter(side);
       case Key::Backspace:
         this.showIf(side, panel.goUp());
       case Key::Tab:
@@ -57,7 +57,7 @@ public:
   void activate(Side side, usize row)
   {
     this.click(side, row);
-    this.showIf(side, this.commander.panel(side).enter());
+    this.enter(side);
   }
 
   // A column header: the panel is sorted as the header now shows it.
@@ -69,6 +69,16 @@ public:
   }
 
 private:
+  // A directory opens in the panel, a file with the system's application.
+  void enter(Side side)
+  {
+    Panel& panel = this.commander.panel(side);
+    const FileEntry* entry = panel.current();
+    if (entry && !entry->isDirectory)
+      return this.window.openFile(panel.getDirectory() / entry->name, OpenMode::Default);
+    this.showIf(side, panel.enter());
+  }
+
   void moveCursor(i64 delta)
   {
     this.commander.activePanel().moveCursor(delta);

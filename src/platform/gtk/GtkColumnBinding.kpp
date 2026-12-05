@@ -1,8 +1,10 @@
 requires config::platform == Platform::Linux;
 
-// What a column's cell factory knows: the panel view and which column its cells show.
+// What a column's cell factory knows: the panel view and which column its cells show (the icon column has
+// no SortMode).
 struct GtkColumnBinding
 {
   GtkPanelView* view = nullptr;
   SortMode column = SortMode::Name;
+  bool isIcon = false;
 };

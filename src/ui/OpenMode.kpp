@@ -1,0 +1,6 @@
+// How a file is opened by the system: Enter and F3 with its own application, F4 in the text editor.
+enum class OpenMode : u8
+{
+  Default,
+  Edit
+};

@@ -24,7 +24,15 @@ public:
     gtk_box_set_homogeneous((GtkBox*)panels, 1);
     gtk_box_append((GtkBox*)panels, this.left->box);
     gtk_box_append((GtkBox*)panels, this.right->box);
-    gtk_window_set_child((GtkWindow*)this.window, panels);
+    gtk_widget_set_vexpand(panels, 1);
+    this.status = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)this.status, 0);
+    gtk_label_set_ellipsize((GtkLabel*)this.status, PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(this.status, "kc-status");
+    GtkWidget* layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append((GtkBox*)layout, panels);
+    gtk_box_append((GtkBox*)layout, this.status);
+    gtk_window_set_child((GtkWindow*)this.window, layout);
 
     GtkEventController* keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
@@ -65,6 +73,57 @@ public:
       g_main_loop_quit(this.loop);
   }
 
+  virtual void showMessage(std::StringView text) override
+  {
+    std::String copy(text);
+    gtk_label_set_text((GtkLabel*)this.status, copy.c_str());
+  }
+
+  // A program (an executable file whose type can be one: not a text file with its x bit on a FAT disk) runs
+  // in its directory; any other file opens with its type's default application (xdg-mime's associations,
+  // ~/.config/mimeapps.list), F4's in text/plain's. Launching does not wait for the application.
+  virtual void openFile(const std::filesystem::path& file, OpenMode mode) override
+  {
+    GError* error = nullptr;
+    std::String path = file.string();
+    GFile* gfile = g_file_new_for_path(path.c_str());
+    GAppLaunchContext* context = (GAppLaunchContext*)gdk_display_get_app_launch_context(gdk_display_get_default());
+    if (mode == OpenMode::Edit)
+    {
+      GAppInfo* editor = g_app_info_get_default_for_type("text/plain", 0);
+      if (!editor)
+        this.showMessage("no application is associated with text/plain");
+      else
+      {
+        GList* files = g_list_append(nullptr, gfile);
+        g_app_info_launch(editor, files, context, &error);
+        g_list_free(files);
+        g_object_unref(editor);
+      }
+    }
+    else if (This::isProgram(file))
+    {
+      std::String directory = file.parent_path().string();
+      char* argv[2] = {(char*)path.c_str(), nullptr};
+      g_spawn_async(directory.c_str(), argv, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &error);
+    }
+    else
+    {
+      gchar* uri = g_file_get_uri(gfile);
+      g_app_info_launch_default_for_uri(uri, context, &error);
+      g_free(uri);
+    }
+    if (error)
+    {
+      this.showMessage(std::toString(file.filename().string(), ": ", error->message));
+      g_error_free(error);
+    }
+    else
+      this.showMessage(std::toString("opened ", file.filename().string()));
+    g_object_unref(context);
+    g_object_unref(gfile);
+  }
+
   // The commander's keys; every other key (and these with Alt or Super) goes on to GTK.
   bool keyPressed(u32 keyValue, GdkModifierType state)
   {
@@ -88,6 +147,23 @@ public:
 
 private:
   GtkPanelView& view(Side side) { return side == Side::Left ? *this.left : *this.right; }
+
+  // An executable file that is a program: an ELF binary or a script ("#!"), not a document with its x bit on
+  // (every file of a FAT or NTFS disk has it).
+  static bool isProgram(const std::filesystem::path& file)
+  {
+    std::String path = file.string();
+    if (!g_file_test(path.c_str(), G_FILE_TEST_IS_EXECUTABLE))
+      return false;
+    FILE* stream = fopen(path.c_str(), "rb");
+    if (!stream)
+      return false;
+    char start[4] = {};
+    usize read = fread(start, 1, 4, stream);
+    fclose(stream);
+    return read >= 2 && start[0] == '#' && start[1] == '!' ||
+           read == 4 && start[0] == 0x7f && start[1] == 'E' && start[2] == 'L' && start[3] == 'F';
+  }
 
   static std::Optional<Key> plainKey(u32 keyValue)
   {
@@ -133,7 +209,7 @@ private:
 
   // Compact rows as Total Commander's; the active panel's path in the theme's selection colours, the other
   // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
-  static const char* CSS = ".kc-path { padding: 3px 6px; }\n"
+  static const char* CSS = ".kc-path, .kc-status { padding: 3px 6px; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"
                            " color: @theme_selected_fg_color; }\n"
@@ -143,6 +219,7 @@ private:
 
   NativeWindowOptions options;
   GtkWidget* window = nullptr;
+  GtkWidget* status = nullptr;
   std::UniquePtr<GtkPanelView> left;
   std::UniquePtr<GtkPanelView> right;
   GMainLoop* loop = nullptr;
