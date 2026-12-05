@@ -20,8 +20,13 @@ namespace Format
     return entry.isDirectory && !entry.sizeKnown ? std::String("<DIR>") : Format::size(entry.size);
   }
 
-  // The date column, empty for "..".
-  std::String timeColumn(const FileEntry& entry) { return entry.isParentLink() ? std::String() : Format::time(entry.modified); }
+  // The date column, empty for ".." and for an entry whose time is unknown (a broken link).
+  std::String timeColumn(const FileEntry& entry)
+  {
+    if (entry.isParentLink() || entry.modified == std::filesystem::file_time_type())
+      return std::String();
+    return Format::time(entry.modified);
+  }
 
   // Bytes as Total Commander's default shows them: the exact count with thousands separators.
   std::String size(u64 bytes)

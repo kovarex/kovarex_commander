@@ -3,7 +3,23 @@
 class Panel
 {
 public:
-  Panel(std::filesystem::path directory) { this.load(directory); }
+  // A directory that does not list (gone, no permission) opens its nearest parent that does, its error kept
+  // in error() for the window to show: a panel never starts empty.
+  Panel(std::filesystem::path directory)
+  {
+    if (this.load(directory))
+      return;
+    std::String error = this.errorText;
+    std::ErrorCode ignored;
+    std::filesystem::path above = std::filesystem::absolute(directory, ignored).lexically_normal();
+    while (above.has_relative_path())
+    {
+      above = above.parent_path();
+      if (this.load(above))
+        break;
+    }
+    this.errorText = error;
+  }
 
   // Lists the directory and puts the cursor on the first entry. The directory may be inside an archive
   // ("/home/me/a.zip/docs"), listed by the archive's FileSystem. On an error (a missing directory, no
@@ -367,20 +383,29 @@ private:
     }
   }
 
+  // One entry, whatever it is: nothing asked of it may fail the listing. A broken link (a target that is gone,
+  // a mount that does not answer) is a file with no size and no time; it still lists, as Total Commander does.
   static FileEntry entryOf(const std::filesystem::directory_entry& item)
   {
     FileEntry entry;
     entry.name = item.path().filename().string();
-    entry.isSymlink = item.is_symlink();
+    std::ErrorCode error;
+    entry.isSymlink = std::filesystem::is_symlink(std::filesystem::symlink_status(item.path(), error));
     // A link to a directory is listed as a directory, as Total Commander does; a broken link as a file.
-    std::ErrorCode ignored;
-    entry.isDirectory = std::filesystem::is_directory(item.path(), ignored);
-    if (!entry.isDirectory)
+    std::filesystem::file_status status = std::filesystem::status(item.path(), error);
+    bool reachable = !error;
+    entry.isDirectory = reachable && std::filesystem::is_directory(status);
+    if (reachable && !entry.isDirectory)
     {
-      entry.size = item.is_regular_file() ? item.file_size() : 0;
-      entry.isExecutable = (item.status().permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
+      if (std::filesystem::is_regular_file(status))
+        entry.size = std::filesystem::file_size(item.path(), error);
+      if (error)
+        entry.size = 0;
+      entry.isExecutable = (status.permissions() & std::filesystem::perms::owner_exec) != std::filesystem::perms::none;
     }
-    entry.modified = item.last_write_time();
+    std::filesystem::file_time_type modified = std::filesystem::last_write_time(item.path(), error);
+    if (!error)
+      entry.modified = modified;
     return entry;
   }
 

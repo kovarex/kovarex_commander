@@ -43,6 +43,30 @@ public:
 
 suite PanelListing
 {
+  // A link whose target is gone (Steam leaves ~/.steampath so) once failed the whole listing: the panel came up
+  // empty with only the error in its title.
+  test ListsABrokenLinkAsAFile : TemporaryTree
+  {
+    std::ErrorCode error;
+    std::filesystem::create_symlink(this.root / "gone", this.root / "dangling", error);
+    if (error)
+      return; // Windows without the right to make links
+    Panel panel(this.root);
+    require(panel.error().empty(), panel.error());
+    panel.moveCursorTo("dangling");
+    require(panel.current()->name == "dangling");
+    check(panel.current()->isSymlink && !panel.current()->isDirectory && panel.current()->size == 0);
+    check(Format::timeColumn(*panel.current()).empty());
+    check(panel.getEntries().size() == 7);
+  }
+
+  test StartsInTheNearestParentThatLists : TemporaryTree
+  {
+    Panel panel(this.root / "missing" / "deeper");
+    check(panel.getDirectory() == this.root);
+    check(!panel.error().empty());
+  }
+
   test SortsByNameDirectoriesFirst : TemporaryTree
   {
     Panel panel(this.root);
