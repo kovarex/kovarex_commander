@@ -1,0 +1,34 @@
+requires config::platform == Platform::Linux;
+
+// Work on a thread of its own (a directory's size), and done on the UI thread once it is finished: the UI
+// thread looks every 20 ms. It deletes itself.
+class GtkBackgroundTask
+{
+public:
+  GtkBackgroundTask(std::Function<void()> work, std::Function<void()> done) : work(std::move(work)), done(std::move(done))
+  {
+    GtkBackgroundTask* task = &this;
+    this.thread = std::Thread([task]()
+    {
+      task->work();
+      task->finished.store(true);
+    });
+    g_timeout_add(20, gtkBackgroundTaskPoll, &this);
+  }
+
+  bool poll()
+  {
+    if (!this.finished.load())
+      return true;
+    this.thread.join();
+    this.done();
+    delete &this;
+    return false;
+  }
+
+private:
+  std::Function<void()> work;
+  std::Function<void()> done;
+  std::Atomic<bool> finished = false;
+  std::Thread thread;
+};

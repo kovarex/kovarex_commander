@@ -70,3 +70,16 @@ extern "C" void gtkFunctionKeyClicked(GtkWidget*, gpointer button)
   GtkFunctionKey* key = (GtkFunctionKey*)button;
   key->window->pressFunctionKey(key->key);
 }
+
+extern "C" void gtkPanelDirectoryChanged(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent, gpointer view)
+{
+  ((GtkPanelView*)view)->changed();
+}
+
+extern "C" gboolean gtkPanelReloadDue(gpointer view)
+{
+  ((GtkPanelView*)view)->reloadDue();
+  return 0;
+}
+
+extern "C" gboolean gtkBackgroundTaskPoll(gpointer task) { return ((GtkBackgroundTask*)task)->poll() ? 1 : 0; }

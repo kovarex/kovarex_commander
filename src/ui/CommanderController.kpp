@@ -8,6 +8,8 @@ public:
   // Returns false for a key the commander leaves to the window.
   bool handleKey(Key key)
   {
+    if (!this.search.empty() && this.searchKey(key))
+      return true;
     Side side = this.commander.activeSide();
     Panel& panel = this.commander.activePanel();
     switch (key)
@@ -57,8 +59,60 @@ public:
         this.remove(JobKind::Trash);
       case Key::Delete:
         this.remove(JobKind::Delete);
+      case Key::Space:
+        this.markAndSize();
+      case Key::Escape:
+        return false;
+      case Key::SelectAll:
+        panel.selectAll();
+        this.window.showPanel(side);
+      case Key::InvertSelection:
+        panel.invertSelection();
+        this.window.showPanel(side);
+      case Key::SelectPattern, Key::UnselectPattern:
+        this.selectPattern(key == Key::SelectPattern);
+      case Key::ToggleHidden:
+        panel.toggleHidden();
+        this.window.showPanel(side);
+      case Key::SwapPanels:
+        this.commander.swapPanels();
+        this.window.showPanel(Side::Left);
+        this.window.showPanel(Side::Right);
+      case Key::Back:
+        this.showIf(side, panel.back());
+      case Key::Forward:
+        this.showIf(side, panel.forward());
+      case Key::Parent:
+        this.showIf(side, panel.goUp());
+      case Key::Root:
+        this.showIf(side, panel.goRoot());
     }
     return true;
+  }
+
+  // Typed text (no Ctrl or Alt): Total Commander's quick search, the cursor on the first name from the top that
+  // starts with (or else contains) what was typed; more letters keep the match under the cursor while it fits.
+  void handleText(std::StringView text)
+  {
+    std::String search = this.search + text;
+    Panel& panel = this.commander.activePanel();
+    std::Optional<usize> found = panel.find(search, this.search.empty() ? 0 : panel.getCursor(), true);
+    if (!found && !this.search.empty())
+      return; // the cursor stays on the last match, the text as it was
+    this.search = search;
+    if (found)
+    {
+      panel.setCursor(*found);
+      this.window.showCursor(this.commander.activeSide());
+    }
+    this.window.showMessage(std::toString("Quick search: ", this.search, found ? "" : "  (no match)"));
+  }
+
+  // The directory of a panel changed on disk (the window watches both): it is listed again.
+  void directoryChanged(Side side)
+  {
+    if (this.commander.panel(side).reload())
+      this.window.showPanel(side);
   }
 
   // A click on a row of either panel: that panel gets the focus and the cursor goes to the row.
@@ -85,6 +139,82 @@ public:
   }
 
 private:
+  // A key during a quick search: Up and Down go to the previous and next match, Backspace takes back a
+  // character; Escape ends it, and any other key ends it and does its own work (Enter opens).
+  bool searchKey(Key key)
+  {
+    Panel& panel = this.commander.activePanel();
+    switch (key)
+    {
+      case Key::Up, Key::Down:
+        usize count = panel.getEntries().size();
+        usize from = key == Key::Down ? (panel.getCursor() + 1) % count : (panel.getCursor() + count - 1) % count;
+        if (std::Optional<usize> found = panel.find(this.search, from, key == Key::Down))
+        {
+          panel.setCursor(*found);
+          this.window.showCursor(this.commander.activeSide());
+        }
+        return true;
+      case Key::Backspace:
+        while (!this.search.empty() && (u8(this.search.back()) & 0xc0) == 0x80)
+          this.search.pop_back(); // the rest of a UTF-8 character
+        this.search.pop_back();
+        this.window.showMessage(this.search.empty() ? "" : std::toString("Quick search: ", this.search));
+        return true;
+      case Key::Space:
+        this.handleText(" ");
+        return true;
+      case Key::Escape:
+        this.endSearch();
+        return true;
+      default:
+        this.endSearch();
+        return false;
+    }
+  }
+
+  void endSearch()
+  {
+    this.search.clear();
+    this.window.showMessage("");
+  }
+
+  // Space: the entry under the cursor marked or unmarked in place; a directory's size is counted on a worker
+  // thread and shown when it is known.
+  void markAndSize()
+  {
+    Side side = this.commander.activeSide();
+    Panel& panel = this.commander.activePanel();
+    const FileEntry* entry = panel.current();
+    if (!entry || entry->isParentLink())
+      return;
+    usize row = panel.getCursor();
+    panel.toggleSelection(false);
+    this.window.showRow(side, row);
+    this.window.showCursor(side);
+    if (!entry->isDirectory || entry->sizeKnown)
+      return;
+    std::filesystem::path directory = panel.getDirectory() / entry->name;
+    std::SharedPtr<u64> size = std::makeShared<u64>(0);
+    this.window.runInBackground([directory, size]() { *size = FileJob::sizeOf(directory); }, [&this, side, directory, size]()
+    {
+      Panel& owner = this.commander.panel(side);
+      if (owner.getDirectory() != directory.parent_path())
+        return;
+      owner.setDirectorySize(directory.filename().string(), *size);
+      this.window.showPanel(side);
+    });
+  }
+
+  void selectPattern(bool select)
+  {
+    this.window.askText(select ? "Mark files matching:" : "Unmark files matching:", "*", [&this, select](std::String pattern)
+    {
+      this.commander.activePanel().selectMatching(pattern, select);
+      this.window.showPanel(this.commander.activeSide());
+    });
+  }
+
   // The entries an operation takes: the selection, else the entry under the cursor (never "..").
   std::Vector<std::filesystem::path> sources() const
   {
@@ -210,6 +340,8 @@ private:
     for (Side side : Side::values)
     {
       Panel& panel = this.commander.panel(side);
+      if (!job.sources.empty() && job.sources[0].parent_path() == panel.getDirectory())
+        panel.clearSelection(); // the sources were the marked entries
       panel.reload();
       if (job.kind == JobKind::Move && job.sources.size() == 1 && job.target.parent_path() == panel.getDirectory())
         panel.moveCursorTo(job.target.filename().string());
@@ -258,4 +390,5 @@ private:
   Commander& commander;
   CommanderWindow& window;
   bool jobRunning = false; // one file job at a time
+  std::String search;      // the quick search's text; empty when none is open
 };

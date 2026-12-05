@@ -10,6 +10,7 @@ public:
   Panel& otherPanel() { return this.panel(this.active.other()); }
   Side activeSide() const { return this.active; }
   void switchPanel() { this.active = this.active.other(); }
+  void swapPanels() { std::swap(this.left, this.right); } // Ctrl+U
 
 private:
   Panel left;

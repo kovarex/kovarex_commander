@@ -20,5 +20,17 @@ enum class Key : u8
   Rename,    // Shift+F6
   NewFolder, // F7
   Trash,     // F8, Delete
-  Delete     // Shift+F8, Shift+Delete: for good
+  Delete,    // Shift+F8, Shift+Delete: for good
+  Space,     // marks without moving; a directory's size counted
+  Escape,    // ends a quick search
+  SelectAll,       // Ctrl+A
+  SelectPattern,   // numpad +
+  UnselectPattern, // numpad -
+  InvertSelection, // numpad *
+  ToggleHidden,    // Ctrl+H
+  SwapPanels,      // Ctrl+U
+  Back,            // Alt+Left
+  Forward,         // Alt+Right
+  Parent,          // Ctrl+PageUp
+  Root             // Ctrl+backslash
 };

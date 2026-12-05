@@ -48,6 +48,7 @@ public:
     if (!panel.error().empty())
       path << "  (" << panel.error() << ")";
     gtk_label_set_text((GtkLabel*)this.pathLabel, path.c_str());
+    this.watch(panel.getDirectory());
     std::Vector<const char*> empty(panel.getEntries().size() + 1, "");
     empty.back() = nullptr;
     this.updating = true;
@@ -177,9 +178,40 @@ public:
       }
   }
 
+  // The watched directory changed: a quarter of a second later (a copy changes it many times) it is listed again.
+  void changed()
+  {
+    if (this.reloadPending)
+      return;
+    this.reloadPending = true;
+    g_timeout_add(250, gtkPanelReloadDue, &this);
+  }
+
+  void reloadDue()
+  {
+    this.reloadPending = false;
+    this.owner.directoryChanged(this.side);
+  }
+
   GtkWidget* box = nullptr;
 
 private:
+  // GIO's monitor of the panel's directory (inotify on Linux), moved along when the panel changes directory.
+  void watch(const std::filesystem::path& directory)
+  {
+    if (directory == this.watched)
+      return;
+    if (this.monitor)
+      g_object_unref(this.monitor);
+    this.watched = directory;
+    std::String text = directory.string();
+    GFile* file = g_file_new_for_path(text.c_str());
+    this.monitor = g_file_monitor_directory(file, G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr);
+    g_object_unref(file);
+    if (this.monitor)
+      gtkConnect(this.monitor, "changed", (GCallback)gtkPanelDirectoryChanged, &this);
+  }
+
   const Panel& panel() const { return this.owner.commander.panel(this.side); }
 
   const FileEntry* entryOf(GtkColumnViewCell* cell) const
@@ -228,5 +260,8 @@ private:
   std::Deque<GtkColumnBinding> bindings;     // a Deque: the factories keep pointers to its elements
   GtkWidget* sampleCell = nullptr;
   bool active = false;
+  std::filesystem::path watched;
+  GFileMonitor* monitor = nullptr;
+  bool reloadPending = false;
   bool updating = false; // the panel is being shown: GTK's signals are its own echo, not the user
 };

@@ -34,10 +34,8 @@ public:
       std::filesystem::path from = source.lexically_normal();
       if (to == from)
         return std::toString(from.filename().string(), " cannot be copied or moved onto itself");
-      // (the platform's separator: lexically_normal writes '\\' on Windows)
-      std::String fromText = from.string();
-      fromText << char(std::filesystem::path::preferred_separator);
-      if (std::StringView(to.string()).starts_with(fromText))
+      std::filesystem::path inside = to.lexically_relative(from);
+      if (!inside.empty() && *inside.begin() != "..")
         return std::toString(from.filename().string(), " cannot go into its own subdirectory");
     }
     return std::String();
@@ -177,14 +175,7 @@ private:
     std::filesystem::remove_all(from);
   }
 
-  void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
-
-  void setCurrent(std::StringView name)
-  {
-    std::LockGuard<std::Mutex> lock(this.mutex);
-    this.currentName = std::String(name);
-  }
-
+public:
   // The bytes of the files under a path; a link counts as nothing.
   static u64 sizeOf(const std::filesystem::path& path)
   {
@@ -202,6 +193,15 @@ private:
         total += std::filesystem::file_size(item.path(), ignored);
     }
     return total;
+  }
+
+private:
+  void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
+
+  void setCurrent(std::StringView name)
+  {
+    std::LockGuard<std::Mutex> lock(this.mutex);
+    this.currentName = std::String(name);
   }
 
   std::Mutex mutex; // guards the two texts

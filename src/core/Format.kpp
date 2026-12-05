@@ -17,7 +17,7 @@ namespace Format
   {
     if (entry.isParentLink())
       return "<UP>";
-    return entry.isDirectory ? std::String("<DIR>") : Format::size(entry.size);
+    return entry.isDirectory && !entry.sizeKnown ? std::String("<DIR>") : Format::size(entry.size);
   }
 
   // The date column, empty for "..".

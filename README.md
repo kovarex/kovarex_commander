@@ -35,9 +35,19 @@ On Omarchy the window follows the current theme: its palette (`~/.local/state/om
 colours the panels, the cursor and marked entries, GTK follows the theme's light or dark mode and icon theme,
 and `omarchy theme set` recolours an open window. Directories are yellow folders whatever the theme.
 
-Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory or file, Backspace goes up; Tab
-switches panels; Insert marks an entry (red) and moves down; Ctrl+R reloads; F10 or Ctrl+Q quits. Clicking a
-column header sorts by it, a double click opens.
+Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory or file, Backspace or
+Ctrl+PageUp goes up, Ctrl+\\ to the root; Alt+Left and Alt+Right go back and forward through the directories
+the panel showed; Tab switches panels, Ctrl+U swaps them; Ctrl+H hides or shows hidden files; Ctrl+R reloads
+(a panel also reloads by itself when its directory changes on disk); F10 or Ctrl+Q quits. Clicking a column
+header sorts by it, a double click opens.
+
+Typing letters is Total Commander's quick search: the cursor jumps to the first name that starts with the text
+(or else contains it), Up and Down go to the previous and next match, Backspace takes back a letter, Esc or
+Enter (which also opens) ends it.
+
+Marking: Insert marks an entry (red) and moves down; Space marks it in place and counts a directory's size (on a
+worker thread, shown in the Size column); numpad + and - mark and unmark by pattern (`*.txt;*.md`), numpad *
+inverts the marks on files, Ctrl+A marks everything.
 
 The F-key bar under the panels, also clickable: F3 opens the file with its application, F4 in the text editor
 (text/plain's application); F5 copies and F6 moves the marked entries (or the one under the cursor) to the other

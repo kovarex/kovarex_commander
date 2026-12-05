@@ -108,6 +108,11 @@ public:
     new GtkJobRun((GtkWindow*)this.window, job, std::move(finished));
   }
 
+  virtual void runInBackground(std::Function<void()> work, std::Function<void()> done) override
+  {
+    new GtkBackgroundTask(std::move(work), std::move(done));
+  }
+
   void pressFunctionKey(Key key) { this.controller.handleKey(key); }
 
   // A program (an executable file whose type can be one: not a text file with its x bit on a FAT disk) runs
@@ -155,17 +160,31 @@ public:
     g_object_unref(gfile);
   }
 
-  // The commander's keys; every other key (and these with Alt or Super) goes on to GTK.
+  // The commander's keys, and typed text for the quick search; every other key (and any with Super) goes on
+  // to GTK.
   bool keyPressed(u32 keyValue, GdkModifierType state)
   {
-    if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)
+    bool control = (state & GDK_CONTROL_MASK) != 0;
+    bool alt = (state & GDK_ALT_MASK) != 0;
+    if ((state & GDK_SUPER_MASK) != 0)
       return false;
-    std::Optional<Key> key = (state & GDK_CONTROL_MASK) != 0 ? This::controlKey(keyValue) :
+    std::Optional<Key> key = alt ? This::altKey(keyValue) :
+                             control ? This::controlKey(keyValue) :
                              (state & GDK_SHIFT_MASK) != 0 ? This::shiftKey(keyValue) : std::Optional<Key>();
-    if (!key && (state & GDK_CONTROL_MASK) == 0)
+    if (!key && !control && !alt)
       key = This::plainKey(keyValue);
-    return key && this.controller.handleKey(*key);
+    if (key)
+      return this.controller.handleKey(*key);
+    u32 character = gdk_keyval_to_unicode(keyValue);
+    if (control || alt || character < 0x20 || character == 0x7f)
+      return false;
+    std::String text;
+    std::appendUtf8(text, character);
+    this.controller.handleText(text);
+    return true;
   }
+
+  void directoryChanged(Side side) { this.controller.directoryChanged(side); }
 
   // --exit-after-first-frame: the second tick of the frame clock comes after the first frame was drawn.
   bool tick()
@@ -237,6 +256,28 @@ private:
         return Key::Trash;
       case GDK_KEY_F10:
         return Key::Quit;
+      case GDK_KEY_space:
+        return Key::Space;
+      case GDK_KEY_Escape:
+        return Key::Escape;
+      case GDK_KEY_KP_Add:
+        return Key::SelectPattern;
+      case GDK_KEY_KP_Subtract:
+        return Key::UnselectPattern;
+      case GDK_KEY_KP_Multiply:
+        return Key::InvertSelection;
+    }
+    return std::Optional<Key>();
+  }
+
+  static std::Optional<Key> altKey(u32 keyValue)
+  {
+    switch (keyValue)
+    {
+      case GDK_KEY_Left, GDK_KEY_KP_Left:
+        return Key::Back;
+      case GDK_KEY_Right, GDK_KEY_KP_Right:
+        return Key::Forward;
     }
     return std::Optional<Key>();
   }
@@ -281,6 +322,16 @@ private:
         return Key::Reload;
       case GDK_KEY_q, GDK_KEY_Q:
         return Key::Quit;
+      case GDK_KEY_a, GDK_KEY_A:
+        return Key::SelectAll;
+      case GDK_KEY_h, GDK_KEY_H:
+        return Key::ToggleHidden;
+      case GDK_KEY_u, GDK_KEY_U:
+        return Key::SwapPanels;
+      case GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up:
+        return Key::Parent;
+      case GDK_KEY_backslash:
+        return Key::Root;
     }
     return std::Optional<Key>();
   }

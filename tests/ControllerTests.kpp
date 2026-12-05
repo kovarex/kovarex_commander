@@ -37,6 +37,12 @@ public:
     finished();
   }
 
+  virtual void runInBackground(std::Function<void()> work, std::Function<void()> done) override
+  {
+    work();
+    done();
+  }
+
   std::Vector<std::String> calls;
   bool closed = false;
   std::String answer;
@@ -172,5 +178,78 @@ suite Controller
     controller.handleKey(Key::End);
     controller.handleKey(Key::Trash);
     check(window.calls.back() == "message no trash in tests");
+  }
+
+  test QuickSearchJumpsAndCycles : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    controller.handleText("b");
+    check(panel.current()->name == "Beta");
+    controller.handleKey(Key::Down);
+    check(panel.current()->name == "banana.c");
+    controller.handleText("x");
+    check(panel.current()->name == "banana.c");
+    check(window.calls.back() == "message Quick search: b  (no match)" || window.calls.back() == "cursor Left");
+    controller.handleKey(Key::Escape);
+    controller.handleText("ta");
+    check(panel.current()->name == "Beta"); // no name starts with "ta": the first that contains it
+    controller.handleKey(Key::Enter);
+    check(panel.getDirectory() == this.root / "Beta");
+  }
+
+  test SpaceCountsADirectorysSize : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::Down);
+    controller.handleKey(Key::Space);
+    const FileEntry* alpha = commander.panel(Side::Left).current();
+    check(alpha->name == "alpha" && alpha->selected && alpha->sizeKnown && alpha->size == 1);
+    check(Format::sizeColumn(*alpha) == "1");
+  }
+
+  test SelectionKeysAndHistory : TemporaryTree
+  {
+    Commander commander(this.root, this.root / "alpha");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    window.answer = "*.c;*.md";
+    controller.handleKey(Key::SelectPattern);
+    check(panel.selection().size() == 2);
+    controller.handleKey(Key::InvertSelection);
+    check(panel.selection().size() == 1 && panel.selection()[0]->name == "zeta.txt");
+    controller.handleKey(Key::SelectAll);
+    check(panel.selection().size() == 5);
+    controller.handleKey(Key::SwapPanels);
+    check(commander.panel(Side::Left).getDirectory() == this.root / "alpha");
+    controller.handleKey(Key::Parent);
+    controller.handleKey(Key::Back);
+    check(commander.panel(Side::Left).getDirectory() == this.root / "alpha");
+    controller.handleKey(Key::Forward);
+    check(commander.panel(Side::Left).getDirectory() == this.root);
+    controller.handleKey(Key::Root);
+    check(commander.panel(Side::Left).getDirectory() == this.root.root_path());
+  }
+
+  test ReloadKeepsMarksAndHiddenToggles : TemporaryTree
+  {
+    TemporaryTree::write(this.root / ".hidden", "h");
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    check(panel.getEntries().size() == 7);
+    panel.moveCursorTo("zeta.txt");
+    controller.handleKey(Key::Insert);
+    controller.directoryChanged(Side::Left);
+    check(panel.selection().size() == 1);
+    controller.handleKey(Key::ToggleHidden);
+    check(panel.getEntries().size() == 6);
+    check(panel.selection().size() == 1);
   }
 }

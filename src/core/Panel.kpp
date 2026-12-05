@@ -23,13 +23,22 @@ public:
         parent.isDirectory = true;
       }
       for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
-        listed.push_back(This::entryOf(item));
+        if (this.showHidden || !item.path().filename().string().starts_with('.'))
+          listed.push_back(This::entryOf(item));
     }
     catch (const std::filesystem::filesystem_error& failure)
     {
       this.errorText = failure.what();
       return false;
     }
+    if (absolute != this.directory && !this.directory.empty() && !this.travelling)
+    {
+      this.history.resize(this.historyIndex + 1);
+      this.history.push_back(absolute);
+      this.historyIndex = this.history.size() - 1;
+    }
+    if (this.history.empty())
+      this.history.push_back(absolute);
     this.directory = absolute;
     this.entries = std::move(listed);
     this.errorText.clear();
@@ -38,13 +47,102 @@ public:
     return true;
   }
 
+  // The same directory listed again (its files changed): the cursor stays on its entry, the marks on theirs.
   bool reload()
   {
     std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
+    std::Vector<std::String> marked;
+    for (const FileEntry* entry : this.selection())
+      marked.push_back(entry->name);
     if (!this.load(this.directory))
       return false;
+    for (FileEntry& entry : this.entries)
+      entry.selected = std::find(marked.begin(), marked.end(), entry.name) != marked.end();
     this.moveCursorTo(current);
     return true;
+  }
+
+  // Alt+Left and Alt+Right: the directories this panel showed, as a browser's history.
+  bool back() { return this.historyIndex > 0 && this.travel(this.historyIndex - 1); }
+  bool forward() { return this.historyIndex + 1 < this.history.size() && this.travel(this.historyIndex + 1); }
+
+  // Ctrl+\: the root of the file system the directory is on.
+  bool goRoot() { return this.directory.root_path() != this.directory && this.load(this.directory.root_path()); }
+
+  // Ctrl+H: entries whose names start with '.' hidden or shown.
+  void toggleHidden()
+  {
+    this.showHidden = !this.showHidden;
+    this.reload();
+  }
+
+  // Quick search: the first entry from `from` on (backwards when not forward, wrapping around) whose name
+  // starts with the text, case ignored for ASCII; without one, the first that contains it.
+  std::Optional<usize> find(std::StringView text, usize from, bool forward) const
+  {
+    if (text.empty() || this.entries.empty())
+      return std::Optional<usize>();
+    for (bool prefix : {true, false})
+      for (usize step = 0; step < this.entries.size(); ++step)
+      {
+        usize count = this.entries.size();
+        usize index = forward ? (from + step) % count : (from + count - step % count) % count;
+        if (This::matches(this.entries[index].name, text, prefix))
+          return index;
+      }
+    return std::Optional<usize>();
+  }
+
+  // Ctrl+A: every entry but "..".
+  void selectAll()
+  {
+    for (FileEntry& entry : this.entries)
+      entry.selected = !entry.isParentLink();
+  }
+
+  // Numpad *: the files' marks inverted (directories keep theirs, as Total Commander's default).
+  void invertSelection()
+  {
+    for (FileEntry& entry : this.entries)
+      if (!entry.isDirectory)
+        entry.selected = !entry.selected;
+  }
+
+  // Numpad + and -: the files whose names match the pattern (* and ?, case ignored for ASCII; several patterns
+  // apart by ';' or ' ') marked or unmarked. Returns how many changed.
+  usize selectMatching(std::StringView patterns, bool select)
+  {
+    usize changed = 0;
+    for (FileEntry& entry : this.entries)
+    {
+      if (entry.isDirectory || entry.selected == select)
+        continue;
+      std::StringView rest = patterns;
+      while (!rest.empty())
+      {
+        usize end = rest.find_first_of("; ");
+        std::StringView pattern = rest.substr(0, end);
+        rest = end == std::StringView::npos ? std::StringView() : rest.substr(end + 1);
+        if (!pattern.empty() && This::wildcard(entry.name, pattern))
+        {
+          entry.selected = select;
+          ++changed;
+          break;
+        }
+      }
+    }
+    return changed;
+  }
+
+  // Space on a directory: its size, counted elsewhere (a worker thread), shown in place of <DIR>.
+  void setDirectorySize(std::StringView name, u64 size)
+  {
+    for (FileEntry& entry : this.entries)
+      if (entry.name == name && entry.isDirectory)
+      {
+        entry.size = size;
+        entry.sizeKnown = true;
+      }
   }
 
   // Opens the directory under the cursor; on "..", goes to the parent and puts the cursor on the directory
@@ -98,14 +196,21 @@ public:
   }
 
   // Insert in Total Commander: toggles the entry under the cursor (never "..") and moves down.
-  void toggleSelection()
+  void toggleSelection(bool moveDown = true)
   {
     if (this.entries.empty())
       return;
     FileEntry& entry = this.entries[this.cursor];
     if (!entry.isParentLink())
       entry.selected = !entry.selected;
-    this.moveCursor(1);
+    if (moveDown)
+      this.moveCursor(1);
+  }
+
+  void clearSelection()
+  {
+    for (FileEntry& entry : this.entries)
+      entry.selected = false;
   }
 
   // Clicking the active column again reverses it; another column sorts ascending.
@@ -221,6 +326,50 @@ private:
     return a < b ? -1 : a > b ? 1 : 0;
   }
 
+  bool travel(usize index)
+  {
+    this.travelling = true;
+    bool loaded = this.load(this.history[index]);
+    this.travelling = false;
+    if (loaded)
+      this.historyIndex = index;
+    return loaded;
+  }
+
+  static bool matches(std::StringView name, std::StringView text, bool prefix)
+  {
+    if (text.size() > name.size())
+      return false;
+    for (usize start = 0; start + text.size() <= name.size(); ++start)
+    {
+      usize i = 0;
+      while (i < text.size() && This::lower(name[start + i]) == This::lower(text[i]))
+        ++i;
+      if (i == text.size())
+        return true;
+      if (prefix)
+        return false;
+    }
+    return false;
+  }
+
+  // * any run of characters, ? one byte; case ignored for ASCII.
+  static bool wildcard(std::StringView name, std::StringView pattern)
+  {
+    if (pattern.empty())
+      return name.empty();
+    if (pattern[0] == '*')
+    {
+      for (usize skip = 0; skip <= name.size(); ++skip)
+        if (This::wildcard(name.substr(skip), pattern.substr(1)))
+          return true;
+      return false;
+    }
+    if (name.empty() || pattern[0] != '?' && This::lower(pattern[0]) != This::lower(name[0]))
+      return false;
+    return This::wildcard(name.substr(1), pattern.substr(1));
+  }
+
   static char lower(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
 
   std::filesystem::path directory;
@@ -229,4 +378,8 @@ private:
   SortMode sortMode = SortMode::Name;
   bool descending = false;
   std::String errorText;
+  bool showHidden = true;
+  std::Vector<std::filesystem::path> history; // the directories shown, oldest first
+  usize historyIndex = 0;                      // the one shown now
+  bool travelling = false;                     // back() and forward() keep the history as it is
 };

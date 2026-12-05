@@ -21,4 +21,5 @@ struct FileEntry
   u64 size = 0;
   std::filesystem::file_time_type modified;
   bool selected = false;
+  bool sizeKnown = false; // a directory's size counted (Space), shown instead of <DIR>
 };
