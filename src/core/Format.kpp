@@ -1,6 +1,28 @@
-// How sizes and times are written in a panel.
+// How a panel writes its columns, for every view: names, sizes and times.
 namespace Format
 {
+  // The name column: a directory in brackets ("[src]", "[..]"), a file without its extension, as Total Commander.
+  std::String name(const FileEntry& entry)
+  {
+    if (entry.isDirectory)
+      return std::toString("[", entry.name, "]");
+    std::StringView extension = entry.extension();
+    if (extension.empty())
+      return entry.name;
+    return std::String(std::StringView(entry.name).substr(0, entry.name.size() - extension.size() - 1));
+  }
+
+  // The size column: "<UP>" for "..", "<DIR>" for a directory, else the size.
+  std::String sizeColumn(const FileEntry& entry)
+  {
+    if (entry.isParentLink())
+      return "<UP>";
+    return entry.isDirectory ? std::String("<DIR>") : Format::size(entry.size);
+  }
+
+  // The date column, empty for "..".
+  std::String timeColumn(const FileEntry& entry) { return entry.isParentLink() ? std::String() : Format::time(entry.modified); }
+
   // Bytes as Total Commander's default shows them: the exact count with thousands separators.
   std::String size(u64 bytes)
   {

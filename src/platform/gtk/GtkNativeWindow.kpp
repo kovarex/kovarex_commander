@@ -1,0 +1,14 @@
+requires config::platform == Platform::Linux;
+
+// Linux's native window: GTK 4. Its own renderer is cairo unless the user sets GSK_RENDERER: the GPU
+// renderers (gl, vulkan) cost about 70 to 110 ms more before the first frame, and a file manager's lists need
+// none of what they do. Nothing when GTK cannot open a display: the console view is shown instead.
+std::Optional<i32> runNativeWindow(Commander& commander, NativeWindowOptions options)
+{
+  g_setenv("GSK_RENDERER", "cairo", 0);
+  if (!gtk_init_check())
+    return std::Optional<i32>();
+  GtkCommanderWindow window(commander, options);
+  window.run();
+  return 0;
+}

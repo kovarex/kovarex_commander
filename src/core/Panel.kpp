@@ -80,6 +80,13 @@ public:
     this.cursor = usize(target);
   }
 
+  // A click on a row: the cursor goes there, clamped to the listing.
+  void setCursor(usize row)
+  {
+    if (!this.entries.empty())
+      this.cursor = std::min(row, this.entries.size() - 1);
+  }
+
   void moveCursorTo(std::StringView name)
   {
     for (usize i = 0; i < this.entries.size(); ++i)
@@ -111,6 +118,18 @@ public:
       this.sortMode = mode;
       this.descending = false;
     }
+    std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
+    this.sort();
+    this.moveCursorTo(current);
+  }
+
+  // The order a GUI's column header asks for, as it is: unlike sortBy, nothing is toggled.
+  void setSortOrder(SortMode mode, bool descending)
+  {
+    if (mode == this.sortMode && descending == this.descending)
+      return;
+    this.sortMode = mode;
+    this.descending = descending;
     std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
     this.sort();
     this.moveCursorTo(current);

@@ -1,0 +1,201 @@
+requires config::platform == Platform::Linux;
+
+// One panel in GTK 4: its path above a GtkColumnView of Name, Ext, Size and Date. The rows are virtual: the
+// model is a GtkStringList of empty strings, one per entry, and a cell reads its entry from the Panel by the
+// row's position when GTK binds it, so only the rows on screen have widgets and text. The cursor is the
+// single selection; marked entries (Insert) are red.
+class GtkPanelView
+{
+public:
+  GtkPanelView(GtkCommanderWindow& owner, Side side) : owner(owner), side(side)
+  {
+    this.box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(this.box, "kc-panel");
+    this.pathLabel = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)this.pathLabel, 0);
+    gtk_label_set_ellipsize((GtkLabel*)this.pathLabel, PANGO_ELLIPSIZE_START);
+    gtk_widget_add_css_class(this.pathLabel, "kc-path");
+    gtk_box_append((GtkBox*)this.box, this.pathLabel);
+
+    this.rows = gtk_string_list_new(nullptr);
+    this.selection = gtk_single_selection_new((GListModel*)this.rows);
+    gtk_single_selection_set_can_unselect(this.selection, 0);
+    this.view = gtk_column_view_new((GtkSelectionModel*)this.selection);
+    gtk_column_view_set_reorderable((GtkColumnView*)this.view, 0);
+    for (SortMode column : SortMode::values)
+      this.addColumn(column);
+    gtkConnect(this.selection, "notify::selected", (GCallback)gtkPanelSelected, &this);
+    gtkConnect(this.view, "activate", (GCallback)gtkPanelActivated, &this);
+    gtkConnect(gtk_column_view_get_sorter((GtkColumnView*)this.view), "changed", (GCallback)gtkPanelSorted, &this);
+    GtkGesture* press = gtk_gesture_click_new();
+    gtk_event_controller_set_propagation_phase((GtkEventController*)press, GTK_PHASE_CAPTURE);
+    gtkConnect(press, "pressed", (GCallback)gtkPanelPressed, &this);
+    gtk_widget_add_controller(this.view, (GtkEventController*)press);
+
+    GtkWidget* scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child((GtkScrolledWindow*)scrolled, this.view);
+    gtk_widget_set_vexpand(scrolled, 1);
+    gtk_box_append((GtkBox*)this.box, scrolled);
+  }
+
+  // The listing changed: the path, every row (a splice of the whole model rebinds the visible ones) and the
+  // header's sort arrow.
+  void show()
+  {
+    const Panel& panel = this.panel();
+    std::String path = panel.getDirectory().string();
+    if (!panel.error().empty())
+      path << "  (" << panel.error() << ")";
+    gtk_label_set_text((GtkLabel*)this.pathLabel, path.c_str());
+    std::Vector<const char*> empty(panel.getEntries().size() + 1, "");
+    empty.back() = nullptr;
+    this.updating = true;
+    gtk_string_list_splice(this.rows, 0, g_list_model_get_n_items((GListModel*)this.rows), empty.data());
+    GtkSortType order = panel.isDescending() ? GTK_SORT_DESCENDING : GTK_SORT_ASCENDING;
+    gtk_column_view_sort_by_column((GtkColumnView*)this.view, this.columns[usize(panel.getSortMode())], order);
+    this.updating = false;
+    this.showCursor();
+  }
+
+  // One row again: splicing it in anew makes GTK bind it again.
+  void showRow(usize row)
+  {
+    const char* empty[2] = {"", nullptr};
+    this.updating = true;
+    gtk_string_list_splice(this.rows, u32(row), 1, empty);
+    this.updating = false;
+  }
+
+  void showCursor()
+  {
+    usize cursor = this.panel().getCursor();
+    this.updating = true;
+    gtk_single_selection_set_selected(this.selection, u32(cursor));
+    this.updating = false;
+    if (this.panel().getEntries().empty())
+      return;
+    GtkListScrollFlags flags = this.active ? GTK_LIST_SCROLL_FOCUS : GTK_LIST_SCROLL_NONE;
+    gtk_column_view_scroll_to((GtkColumnView*)this.view, u32(cursor), nullptr, flags, nullptr);
+  }
+
+  void setActive(bool active)
+  {
+    this.active = active;
+    if (active)
+      gtk_widget_add_css_class(this.box, "kc-active");
+    else
+      gtk_widget_remove_css_class(this.box, "kc-active");
+    this.showCursor();
+  }
+
+  // The rows that fit the list, from the height of a row GTK has laid out (24 pixels before the first one).
+  usize pageRows()
+  {
+    i32 rowHeight = this.sampleCell ? gtk_widget_get_height(gtk_widget_get_parent(this.sampleCell)) : 0;
+    if (rowHeight <= 0)
+      rowHeight = 24;
+    return usize(std::max(gtk_widget_get_height(this.view) / rowHeight - 1, 1));
+  }
+
+  // A cell's label made, once per cell widget GTK keeps: sizes right-aligned, long names cut at the end.
+  void setupCell(GtkColumnViewCell* cell, SortMode column)
+  {
+    GtkWidget* label = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)label, column == SortMode::Size ? 1 : 0);
+    if (column == SortMode::Name)
+      gtk_label_set_ellipsize((GtkLabel*)label, PANGO_ELLIPSIZE_END);
+    gtk_column_view_cell_set_child(cell, label);
+    if (!this.sampleCell)
+      this.sampleCell = label;
+  }
+
+  // A cell shows the entry of its row: GTK binds only the rows on screen, and again as they scroll in.
+  void bindCell(GtkColumnViewCell* cell, SortMode column)
+  {
+    GtkLabel* label = (GtkLabel*)gtk_column_view_cell_get_child(cell);
+    const std::Vector<FileEntry>& entries = this.panel().getEntries();
+    usize row = gtk_column_view_cell_get_position(cell);
+    if (row >= entries.size())
+      return;
+    const FileEntry& entry = entries[row];
+    std::String text;
+    switch (column)
+    {
+      case SortMode::Name:
+        text = Format::name(entry);
+      case SortMode::Extension:
+        text = std::String(entry.extension());
+      case SortMode::Size:
+        text = Format::sizeColumn(entry);
+      case SortMode::Time:
+        text = Format::timeColumn(entry);
+    }
+    gtk_label_set_text(label, text.c_str());
+    if (entry.selected)
+      gtk_widget_add_css_class((GtkWidget*)label, "kc-marked");
+    else
+      gtk_widget_remove_css_class((GtkWidget*)label, "kc-marked");
+  }
+
+  // GTK moved the selection (a click on a row): the panel's cursor follows.
+  void selected()
+  {
+    u32 row = gtk_single_selection_get_selected(this.selection);
+    if (!this.updating && row < this.panel().getEntries().size())
+      this.owner.controller.click(this.side, row);
+  }
+
+  // A press anywhere in the list gives this panel the focus, also on the row already under the cursor.
+  void pressed() { this.owner.controller.click(this.side, this.panel().getCursor()); }
+  void activated(u32 row) { this.owner.controller.activate(this.side, row); }
+
+  // A column header was clicked: GTK's sorter says which column and which way; the panel sorts itself.
+  void sorted()
+  {
+    if (this.updating)
+      return;
+    GtkColumnViewSorter* sorter = (GtkColumnViewSorter*)gtk_column_view_get_sorter((GtkColumnView*)this.view);
+    GtkColumnViewColumn* column = gtk_column_view_sorter_get_primary_sort_column(sorter);
+    for (SortMode mode : SortMode::values)
+      if (this.columns[usize(mode)] == column)
+      {
+        bool descending = gtk_column_view_sorter_get_primary_sort_order(sorter) == GTK_SORT_DESCENDING;
+        this.owner.controller.sortBy(this.side, mode, descending);
+        return;
+      }
+  }
+
+  GtkWidget* box = nullptr;
+
+private:
+  const Panel& panel() const { return this.owner.commander.panel(this.side); }
+
+  // A column whose header sorts: its GtkCustomSorter compares nothing (the model is not sorted by GTK), so a
+  // click only changes the header's arrow, which sorted() hands to the panel.
+  void addColumn(SortMode column)
+  {
+    GtkColumnBinding& binding = this.bindings.emplace_back(&this, column);
+    GtkListItemFactory* factory = gtk_signal_list_item_factory_new();
+    gtkConnect(factory, "setup", (GCallback)gtkPanelSetupCell, &binding);
+    gtkConnect(factory, "bind", (GCallback)gtkPanelBindCell, &binding);
+    const char* titles[4] = {"Name", "Ext", "Size", "Date"};
+    GtkColumnViewColumn* viewColumn = gtk_column_view_column_new(titles[usize(column)], factory);
+    gtk_column_view_column_set_resizable(viewColumn, 1);
+    gtk_column_view_column_set_expand(viewColumn, column == SortMode::Name ? 1 : 0);
+    gtk_column_view_column_set_sorter(viewColumn, (GtkSorter*)gtk_custom_sorter_new(nullptr, nullptr, nullptr));
+    gtk_column_view_append_column((GtkColumnView*)this.view, viewColumn);
+    this.columns.push_back(viewColumn);
+  }
+
+  GtkCommanderWindow& owner;
+  Side side;
+  GtkWidget* pathLabel = nullptr;
+  GtkWidget* view = nullptr;
+  GtkStringList* rows = nullptr;
+  GtkSingleSelection* selection = nullptr;
+  std::Vector<GtkColumnViewColumn*> columns; // by SortMode: Name, Extension, Size, Time
+  std::Deque<GtkColumnBinding> bindings;     // a Deque: the factories keep pointers to its elements
+  GtkWidget* sampleCell = nullptr;
+  bool active = false;
+  bool updating = false; // the panel is being shown: GTK's signals are its own echo, not the user
+};

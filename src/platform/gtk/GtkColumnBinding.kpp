@@ -1,0 +1,8 @@
+requires config::platform == Platform::Linux;
+
+// What a column's cell factory knows: the panel view and which column its cells show.
+struct GtkColumnBinding
+{
+  GtkPanelView* view = nullptr;
+  SortMode column = SortMode::Name;
+};

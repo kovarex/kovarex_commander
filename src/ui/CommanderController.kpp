@@ -1,0 +1,97 @@
+// The commander's behaviour behind any window: keys, clicks and column headers change the model, and the
+// window is told what to show again. Every native backend drives the same controller.
+class CommanderController
+{
+public:
+  CommanderController(Commander& commander, CommanderWindow& window) : commander(commander), window(window) {}
+
+  // Returns false for a key the commander leaves to the window.
+  bool handleKey(Key key)
+  {
+    Side side = this.commander.activeSide();
+    Panel& panel = this.commander.activePanel();
+    switch (key)
+    {
+      case Key::Up:
+        this.moveCursor(-1);
+      case Key::Down:
+        this.moveCursor(1);
+      case Key::PageUp:
+        this.moveCursor(-i64(this.page()));
+      case Key::PageDown:
+        this.moveCursor(i64(this.page()));
+      case Key::Home:
+        this.moveCursor(-i64(panel.getEntries().size()));
+      case Key::End:
+        this.moveCursor(i64(panel.getEntries().size()));
+      case Key::Enter:
+        this.showIf(side, panel.enter());
+      case Key::Backspace:
+        this.showIf(side, panel.goUp());
+      case Key::Tab:
+        this.commander.switchPanel();
+        this.window.showActive(this.commander.activeSide());
+      case Key::Insert:
+        usize row = panel.getCursor();
+        panel.toggleSelection();
+        this.window.showRow(side, row);
+        this.window.showCursor(side);
+      case Key::Reload:
+        panel.reload();
+        this.window.showPanel(side);
+      case Key::Quit:
+        this.window.close();
+    }
+    return true;
+  }
+
+  // A click on a row of either panel: that panel gets the focus and the cursor goes to the row.
+  void click(Side side, usize row)
+  {
+    this.focus(side);
+    this.commander.panel(side).setCursor(row);
+    this.window.showCursor(side);
+  }
+
+  // A double click: as Enter on that row.
+  void activate(Side side, usize row)
+  {
+    this.click(side, row);
+    this.showIf(side, this.commander.panel(side).enter());
+  }
+
+  // A column header: the panel is sorted as the header now shows it.
+  void sortBy(Side side, SortMode mode, bool descending)
+  {
+    this.focus(side);
+    this.commander.panel(side).setSortOrder(mode, descending);
+    this.window.showPanel(side);
+  }
+
+private:
+  void moveCursor(i64 delta)
+  {
+    this.commander.activePanel().moveCursor(delta);
+    this.window.showCursor(this.commander.activeSide());
+  }
+
+  usize page() { return std::max(this.window.pageRows(this.commander.activeSide()), usize(2)) - 1; }
+
+  void focus(Side side)
+  {
+    if (this.commander.activeSide() == side)
+      return;
+    this.commander.switchPanel();
+    this.window.showActive(side);
+  }
+
+  // A listing that changed, or an error to show (a directory that cannot be opened).
+  void showIf(Side side, bool changed)
+  {
+    if (changed || !this.commander.panel(side).error().empty())
+      this.window.showPanel(side);
+  }
+
+  Commander& commander;
+  CommanderWindow& window;
+};

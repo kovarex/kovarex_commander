@@ -92,6 +92,18 @@ suite PanelNavigation
     check(panel.current()->name == "alpha");
   }
 
+  test SetCursorAndSortOrder : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.setCursor(100);
+    check(panel.current()->name == "zeta.txt");
+    panel.setSortOrder(SortMode::Name, true);
+    check(This::names(panel) == std::Vector<std::String>{"..", "Beta", "alpha", "zeta.txt", "banana.c", "Apple.md"});
+    check(panel.current()->name == "zeta.txt");
+    panel.setSortOrder(SortMode::Name, true);
+    check(panel.isDescending());
+  }
+
   test EnterOnFileDoesNothing : TemporaryTree
   {
     Panel panel(this.root);

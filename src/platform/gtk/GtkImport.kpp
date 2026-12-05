@@ -1,0 +1,18 @@
+requires config::platform == Platform::Linux;
+// GTK 4's C API, for the Linux window only: build.kpp gives its include directories and libraries for
+// Linux's build alone, so a Windows or macOS build never reads gtk.h. Its function-like macros (GTK_WINDOW(),
+// g_signal_connect()) are not imported: casts and g_signal_connect_data() stand for them.
+extern "C" import "gtk/gtk.h";
+
+// Connects a C callback to a GObject signal (g_signal_connect, a macro).
+void gtkConnect(gpointer instance, const char* signal, GCallback callback, void* data)
+{
+  g_signal_connect_data(instance, signal, callback, data, nullptr, G_CONNECT_DEFAULT);
+}
+
+// kpp 0.2.2156's C import loses the first function declared after a G_DECLARE_FINAL_TYPE(): these four are
+// declared here as gtk's headers declare them.
+extern "C" GtkStringList* gtk_string_list_new(const char* const* strings);
+extern "C" GtkSingleSelection* gtk_single_selection_new(GListModel* model);
+extern "C" GtkColumnViewColumn* gtk_column_view_sorter_get_primary_sort_column(GtkColumnViewSorter* self);
+extern "C" GtkCustomSorter* gtk_custom_sorter_new(GCompareDataFunc sort_func, gpointer user_data, GDestroyNotify user_destroy);

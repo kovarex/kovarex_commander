@@ -1,7 +1,20 @@
 // How kovarex commander is built (https://github.com/kovarex/kpp/blob/master/docs/build.md, "build.kpp").
-// src/core is the file manager's model, independent of any UI; src/console is the first, text-only view.
-// `kpp --test` runs the tests in tests/.
+// src/core is the file manager's model, independent of any UI; src/ui is what the commander asks of a native
+// window; src/platform/gtk is Linux's window (GTK 4), src/console the text view. `kpp --test` runs tests/.
 void build(Project& project)
 {
-  project.executable("kovarex-commander", {"src", "tests"});
+  Executable& commander = project.executable("kovarex-commander", {"src", "tests"});
+  // GTK 4 for Linux's build only: `pkg-config --cflags-only-I gtk4` on Arch, with Debian's and Ubuntu's
+  // multiarch directories beside (a directory a system does not have is skipped). The files of
+  // src/platform/gtk say `requires config::platform == Platform::Linux`, so no other build reads gtk.h.
+  for (const char* directory : {"/usr/include/gtk-4.0", "/usr/include/pango-1.0", "/usr/include/fribidi",
+                                "/usr/include/harfbuzz", "/usr/include/gdk-pixbuf-2.0", "/usr/include/cairo",
+                                "/usr/include/freetype2", "/usr/include/libpng16", "/usr/include/pixman-1",
+                                "/usr/include/graphene-1.0", "/usr/lib/graphene-1.0/include",
+                                "/usr/lib/x86_64-linux-gnu/graphene-1.0/include", "/usr/include/glib-2.0",
+                                "/usr/lib/glib-2.0/include", "/usr/lib/x86_64-linux-gnu/glib-2.0/include"})
+    commander.cInclude(directory, Platform::Linux);
+  // Only what the program calls itself: gtk-4 brings pango, cairo and the rest it needs.
+  for (const char* library : {"gtk-4", "gio-2.0", "gobject-2.0", "glib-2.0"})
+    commander.systemLibrary(library, Platform::Linux);
 }

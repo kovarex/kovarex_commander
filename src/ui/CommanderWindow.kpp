@@ -1,0 +1,12 @@
+// What the commander asks of a native window, whatever draws it (GTK 4 on Linux; Win32 and Cocoa later).
+// The window reads the panels itself when asked to show them; it never changes them.
+class CommanderWindow
+{
+public:
+  virtual void showPanel(Side side) = 0;           // the listing changed: path, every row, cursor
+  virtual void showRow(Side side, usize row) = 0;  // one row's mark changed
+  virtual void showCursor(Side side) = 0;          // the cursor moved within the same listing
+  virtual void showActive(Side side) = 0;          // the focus went to this panel
+  virtual usize pageRows(Side side) = 0;           // how many rows PageUp and PageDown move
+  virtual void close() = 0;
+};

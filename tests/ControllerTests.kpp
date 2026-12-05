@@ -1,0 +1,84 @@
+// The controller behind every native window, driving a window that only records what it was asked to show.
+test class RecordingWindow : public CommanderWindow
+{
+public:
+  virtual void showPanel(Side side) override { this.calls.push_back(std::toString("panel ", side)); }
+  virtual void showRow(Side side, usize row) override { this.calls.push_back(std::toString("row ", side, " ", row)); }
+  virtual void showCursor(Side side) override { this.calls.push_back(std::toString("cursor ", side)); }
+  virtual void showActive(Side side) override { this.calls.push_back(std::toString("active ", side)); }
+  virtual usize pageRows(Side) override { return 3; }
+  virtual void close() override { this.closed = true; }
+
+  std::Vector<std::String> calls;
+  bool closed = false;
+};
+
+suite Controller
+{
+  test KeysMoveTheCursor : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& left = commander.panel(Side::Left);
+    controller.handleKey(Key::Down);
+    check(left.getCursor() == 1);
+    controller.handleKey(Key::PageDown);
+    check(left.getCursor() == 3);
+    controller.handleKey(Key::End);
+    check(left.getCursor() == 5);
+    controller.handleKey(Key::PageUp);
+    check(left.getCursor() == 3);
+    controller.handleKey(Key::Home);
+    check(left.getCursor() == 0);
+    check(window.calls.back() == "cursor Left");
+  }
+
+  test EnterBackspaceAndTab : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::Down);
+    controller.handleKey(Key::Enter);
+    check(commander.panel(Side::Left).getDirectory() == this.root / "alpha");
+    check(window.calls.back() == "panel Left");
+    controller.handleKey(Key::Backspace);
+    check(commander.panel(Side::Left).current()->name == "alpha");
+    controller.handleKey(Key::Tab);
+    check(commander.activeSide() == Side::Right);
+    check(window.calls.back() == "active Right");
+  }
+
+  test InsertMarksAndMovesDown : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.handleKey(Key::End);
+    controller.handleKey(Key::Up);
+    controller.handleKey(Key::Insert);
+    check(commander.panel(Side::Left).selection().size() == 1);
+    check(window.calls[window.calls.size() - 2] == "row Left 4");
+    controller.handleKey(Key::Quit);
+    check(window.closed);
+  }
+
+  test ClickFocusesAndHeaderSorts : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.click(Side::Right, 4);
+    check(commander.activeSide() == Side::Right);
+    check(commander.panel(Side::Right).current()->name == "banana.c");
+    controller.sortBy(Side::Right, SortMode::Size, true);
+    Panel& right = commander.panel(Side::Right);
+    check(right.getSortMode() == SortMode::Size && right.isDescending());
+    check(right.current()->name == "banana.c");
+    controller.sortBy(Side::Right, SortMode::Size, true);
+    check(right.isDescending());
+    controller.activate(Side::Left, 1);
+    check(commander.panel(Side::Left).getDirectory() == this.root / "alpha");
+  }
+}

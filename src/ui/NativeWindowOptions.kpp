@@ -1,0 +1,5 @@
+// How the native window is opened, from the command line.
+struct NativeWindowOptions
+{
+  bool exitAfterFirstFrame = false; // --exit-after-first-frame: the startup benchmark's, closes once drawn
+};

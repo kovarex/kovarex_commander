@@ -10,26 +10,37 @@ A Total Commander style dual-pane file manager, written in [kpp](https://github.
 
 ## Status
 
-The first step: the file manager's model and a text view of it.
+The model, a native window on Linux and a text view.
 
 - `src/core/`: the model, independent of any UI. `Panel` lists a directory (`..`, then directories, then
   files), sorts it by name, extension, size or time (choosing the same column again reverses it), moves a
   cursor, enters directories and goes back up with the cursor on the directory it came from, and keeps a
   selection. `Commander` holds the two panels and which one is active.
+- `src/ui/`: what the commander asks of a native window (`CommanderWindow`) and the behaviour behind every
+  one (`CommanderController`: keys, clicks, column headers). Each platform's window implements the first and
+  drives the second.
+- `src/platform/gtk/`: Linux's window, GTK 4 with its cairo renderer (fastest to the first frame; a user's own
+  `GSK_RENDERER` still wins). Its files start with `requires config::platform == Platform::Linux`, and
+  build.kpp gives GTK's include directories and libraries for Linux only, so other platforms' builds never
+  read gtk.h. Windows (Win32) and macOS (Cocoa) windows come next; until then they show the text view.
 - `src/console/`: `ConsoleView` prints both panels side by side in Total Commander's columns.
-- `tests/`: the model's tests, on directory trees made under the temporary directory.
+- `tests/`: the model's and the controller's tests, on directory trees made under the temporary directory.
 
-The interactive UI is not chosen yet (see the pull request that added this).
+Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory, Backspace goes up; Tab
+switches panels; Insert marks an entry (red) and moves down; Ctrl+R reloads; F10 or Ctrl+Q quits. Clicking a
+column header sorts by it, a double click opens.
 
 ## Building
 
 Install [kpp](https://github.com/kovarex/kpp/releases) (on Linux it needs clang 19 or later and lld:
-`KPP_CLANG=/usr/bin/clang-19` when clang 19 is not the clang on the PATH). In this directory:
+`KPP_CLANG=/usr/bin/clang-19` when clang 19 is not the clang on the PATH), and on Linux GTK 4's development
+files (Arch: `gtk4`; Debian and Ubuntu: `libgtk-4-dev`). In this directory:
 
 ```
-kpp                                     # build (debug)
-kpp kovarex-commander --run [LEFT] [RIGHT]  # show two directories side by side
-kpp --test                              # run the tests
+kpp debug                                     # build (debug)
+kpp kovarex-commander --run [LEFT] [RIGHT]    # open the window on two directories
+kpp kovarex-commander --run --console . ..    # print them as text instead
+kpp --test                                    # run the tests
 ```
 
 ## Downloads

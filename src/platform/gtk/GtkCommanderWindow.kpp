@@ -1,0 +1,150 @@
+requires config::platform == Platform::Linux;
+
+// The commander's GTK 4 window: two panel views side by side. A key controller in the capture phase takes the
+// commander's keys before the lists see them, so the model, not GtkColumnView's own navigation, moves the
+// cursor. A plain GtkWindow and GMainLoop, no GtkApplication: no D-Bus name to register before the first frame.
+class GtkCommanderWindow : public CommanderWindow
+{
+public:
+  GtkCommanderWindow(Commander& commander, NativeWindowOptions options)
+    : commander(commander)
+    , controller(commander, this)
+    , options(options)
+  {
+    GtkCssProvider* css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, This::CSS);
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), (GtkStyleProvider*)css,
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    this.window = gtk_window_new();
+    gtk_window_set_title((GtkWindow*)this.window, "kovarex commander");
+    gtk_window_set_default_size((GtkWindow*)this.window, 1200, 800);
+    this.left = std::makeUnique<GtkPanelView>(this, Side::Left);
+    this.right = std::makeUnique<GtkPanelView>(this, Side::Right);
+    GtkWidget* panels = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_box_set_homogeneous((GtkBox*)panels, 1);
+    gtk_box_append((GtkBox*)panels, this.left->box);
+    gtk_box_append((GtkBox*)panels, this.right->box);
+    gtk_window_set_child((GtkWindow*)this.window, panels);
+
+    GtkEventController* keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    gtkConnect(keys, "key-pressed", (GCallback)gtkWindowKeyPressed, &this);
+    gtk_widget_add_controller(this.window, keys);
+    gtkConnect(this.window, "close-request", (GCallback)gtkWindowCloseRequest, &this);
+    if (options.exitAfterFirstFrame)
+      gtk_widget_add_tick_callback(this.window, gtkWindowTick, &this, nullptr);
+
+    this.left->show();
+    this.right->show();
+    this.view(commander.activeSide()).setActive(true);
+  }
+
+  void run()
+  {
+    this.loop = g_main_loop_new(nullptr, 0);
+    gtk_window_present((GtkWindow*)this.window);
+    g_main_loop_run(this.loop);
+    g_main_loop_unref(this.loop);
+    this.loop = nullptr;
+  }
+
+  virtual void showPanel(Side side) override { this.view(side).show(); }
+  virtual void showRow(Side side, usize row) override { this.view(side).showRow(row); }
+  virtual void showCursor(Side side) override { this.view(side).showCursor(); }
+  virtual usize pageRows(Side side) override { return this.view(side).pageRows(); }
+
+  virtual void showActive(Side side) override
+  {
+    this.view(side.other()).setActive(false);
+    this.view(side).setActive(true);
+  }
+
+  virtual void close() override
+  {
+    if (this.loop)
+      g_main_loop_quit(this.loop);
+  }
+
+  // The commander's keys; every other key (and these with Alt or Super) goes on to GTK.
+  bool keyPressed(u32 keyValue, GdkModifierType state)
+  {
+    if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)
+      return false;
+    std::Optional<Key> key = (state & GDK_CONTROL_MASK) != 0 ? This::controlKey(keyValue) : This::plainKey(keyValue);
+    return key && this.controller.handleKey(*key);
+  }
+
+  // --exit-after-first-frame: the second tick of the frame clock comes after the first frame was drawn.
+  bool tick()
+  {
+    if (++this.ticks < 2)
+      return true;
+    this.close();
+    return false;
+  }
+
+  Commander& commander;
+  CommanderController controller;
+
+private:
+  GtkPanelView& view(Side side) { return side == Side::Left ? *this.left : *this.right; }
+
+  static std::Optional<Key> plainKey(u32 keyValue)
+  {
+    switch (keyValue)
+    {
+      case GDK_KEY_Up, GDK_KEY_KP_Up:
+        return Key::Up;
+      case GDK_KEY_Down, GDK_KEY_KP_Down:
+        return Key::Down;
+      case GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up:
+        return Key::PageUp;
+      case GDK_KEY_Page_Down, GDK_KEY_KP_Page_Down:
+        return Key::PageDown;
+      case GDK_KEY_Home, GDK_KEY_KP_Home:
+        return Key::Home;
+      case GDK_KEY_End, GDK_KEY_KP_End:
+        return Key::End;
+      case GDK_KEY_Return, GDK_KEY_KP_Enter:
+        return Key::Enter;
+      case GDK_KEY_BackSpace:
+        return Key::Backspace;
+      case GDK_KEY_Tab, GDK_KEY_ISO_Left_Tab:
+        return Key::Tab;
+      case GDK_KEY_Insert, GDK_KEY_KP_Insert:
+        return Key::Insert;
+      case GDK_KEY_F10:
+        return Key::Quit;
+    }
+    return std::Optional<Key>();
+  }
+
+  static std::Optional<Key> controlKey(u32 keyValue)
+  {
+    switch (keyValue)
+    {
+      case GDK_KEY_r, GDK_KEY_R:
+        return Key::Reload;
+      case GDK_KEY_q, GDK_KEY_Q:
+        return Key::Quit;
+    }
+    return std::Optional<Key>();
+  }
+
+  // Compact rows as Total Commander's; the active panel's path in the theme's selection colours, the other
+  // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
+  static const char* CSS = ".kc-path { padding: 3px 6px; }\n"
+                           ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
+                           ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"
+                           " color: @theme_selected_fg_color; }\n"
+                           ".kc-panel:not(.kc-active) columnview > listview > row:selected {"
+                           " background: alpha(currentColor, 0.12); color: @theme_fg_color; }\n"
+                           ".kc-marked { color: #e01b24; font-weight: bold; }\n";
+
+  NativeWindowOptions options;
+  GtkWidget* window = nullptr;
+  std::UniquePtr<GtkPanelView> left;
+  std::UniquePtr<GtkPanelView> right;
+  GMainLoop* loop = nullptr;
+  i32 ticks = 0;
+};

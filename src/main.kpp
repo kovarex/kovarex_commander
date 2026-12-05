@@ -1,10 +1,26 @@
-// kovarex commander: `kovarex-commander [LEFT] [RIGHT]` shows the two directories (the current one by
-// default) side by side. The interactive UI comes with the GUI; this is the core's first view.
+// kovarex commander: `kovarex-commander [LEFT] [RIGHT]` opens the native window on the two directories (the
+// current one by default); `--console`, or a platform without a native window yet, prints them side by side.
 i32 main(i32 argc, char** argv)
 {
-  std::filesystem::path left = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::current_path();
-  std::filesystem::path right = argc > 2 ? std::filesystem::path(argv[2]) : left;
+  std::Vector<std::String> paths;
+  bool console = false;
+  NativeWindowOptions options;
+  for (i32 i = 1; i < argc; ++i)
+  {
+    std::StringView argument(argv[i]);
+    if (argument == "--console")
+      console = true;
+    else if (argument == "--exit-after-first-frame")
+      options.exitAfterFirstFrame = true;
+    else
+      paths.push_back(std::String(argument));
+  }
+  std::filesystem::path left = paths.size() > 0 ? std::filesystem::path(paths[0]) : std::filesystem::current_path();
+  std::filesystem::path right = paths.size() > 1 ? std::filesystem::path(paths[1]) : left;
   Commander commander(left, right);
+  if (!console)
+    if (std::Optional<i32> exitCode = runNativeWindow(commander, options))
+      return *exitCode;
   usize longest = std::max(commander.panel(Side::Left).getEntries().size(), commander.panel(Side::Right).getEntries().size());
   std::print(ConsoleView::render(commander, 160, std::min(longest, usize(40))));
   return 0;

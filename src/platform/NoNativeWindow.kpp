@@ -1,0 +1,9 @@
+requires config::platform != Platform::Linux;
+
+// The platforms without a native window yet (Windows and macOS come next): the console view is shown instead.
+std::Optional<i32> runNativeWindow(Commander& commander, NativeWindowOptions options)
+{
+  (void)commander;
+  (void)options;
+  return std::Optional<i32>();
+}

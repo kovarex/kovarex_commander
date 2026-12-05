@@ -1,0 +1,16 @@
+// The keys the commander acts on, as every platform's window reports them.
+enum class Key : u8
+{
+  Up,
+  Down,
+  PageUp,
+  PageDown,
+  Home,
+  End,
+  Enter,
+  Backspace,
+  Tab,
+  Insert,
+  Reload,
+  Quit
+};

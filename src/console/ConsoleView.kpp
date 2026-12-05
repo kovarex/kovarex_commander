@@ -42,20 +42,12 @@ namespace ConsoleView
   // " name       ext   size  date", a directory's name in brackets and "<DIR>" for its size, as Total Commander.
   std::String entryLine(const FileEntry& entry, usize nameWidth)
   {
-    std::String name;
-    std::StringView extension = entry.extension();
-    if (entry.isDirectory)
-      name = std::toString("[", entry.name, "]");
-    else if (!extension.empty())
-      name = std::String(std::StringView(entry.name).substr(0, entry.name.size() - extension.size() - 1));
-    else
-      name = entry.name;
     std::String text;
-    text << (entry.selected ? "*" : " ") << ConsoleView::fit(name, nameWidth) << " " << ConsoleView::fit(extension, 5) << " ";
+    text << (entry.selected ? "*" : " ") << ConsoleView::fit(Format::name(entry), nameWidth) << " " <<
+            ConsoleView::fit(entry.extension(), 5) << " " << std::alignRight(Format::sizeColumn(entry), 10);
     if (entry.isParentLink())
-      return text << std::alignRight("<UP>", 10);
-    text << std::alignRight(entry.isDirectory ? std::String("<DIR>") : Format::size(entry.size), 10);
-    return text << " " << Format::time(entry.modified);
+      return text;
+    return text << " " << Format::timeColumn(entry);
   }
 
   // The text cut or padded to `width` characters (code points: wide characters count as one for now).

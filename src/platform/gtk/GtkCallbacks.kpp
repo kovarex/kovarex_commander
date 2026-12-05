@@ -1,0 +1,39 @@
+requires config::platform == Platform::Linux;
+// The C callbacks GTK calls, each handing over to the panel view or the window in its data.
+
+extern "C" void gtkPanelSetupCell(GtkSignalListItemFactory*, GObject* cell, gpointer data)
+{
+  GtkColumnBinding& binding = *(GtkColumnBinding*)data;
+  binding.view->setupCell((GtkColumnViewCell*)cell, binding.column);
+}
+
+extern "C" void gtkPanelBindCell(GtkSignalListItemFactory*, GObject* cell, gpointer data)
+{
+  GtkColumnBinding& binding = *(GtkColumnBinding*)data;
+  binding.view->bindCell((GtkColumnViewCell*)cell, binding.column);
+}
+
+extern "C" void gtkPanelSelected(GObject*, GParamSpec*, gpointer view) { ((GtkPanelView*)view)->selected(); }
+extern "C" void gtkPanelActivated(GtkColumnView*, guint row, gpointer view) { ((GtkPanelView*)view)->activated(row); }
+extern "C" void gtkPanelSorted(GtkSorter*, GtkSorterChange, gpointer view) { ((GtkPanelView*)view)->sorted(); }
+
+extern "C" void gtkPanelPressed(GtkGestureClick*, gint, gdouble, gdouble, gpointer view)
+{
+  ((GtkPanelView*)view)->pressed();
+}
+
+extern "C" gboolean gtkWindowKeyPressed(GtkEventControllerKey*, guint key, guint, GdkModifierType state, gpointer window)
+{
+  return ((GtkCommanderWindow*)window)->keyPressed(key, state) ? 1 : 0;
+}
+
+extern "C" gboolean gtkWindowCloseRequest(GtkWindow*, gpointer window)
+{
+  ((GtkCommanderWindow*)window)->close();
+  return 0;
+}
+
+extern "C" gboolean gtkWindowTick(GtkWidget*, GdkFrameClock*, gpointer window)
+{
+  return ((GtkCommanderWindow*)window)->tick() ? 1 : 0;
+}
