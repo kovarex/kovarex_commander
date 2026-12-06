@@ -222,13 +222,15 @@ suite QuickSearchCzech
 {
   test FindsWithAndWithoutAccents : TemporaryTree
   {
-    TemporaryTree::write(this.root / "Potěr.mkv", "x");
-    TemporaryTree::write(this.root / "potkan.txt", "x");
+    // Directories: kpp's file streams open a narrow name in Windows' ANSI code page, not as UTF-8 yet, so a
+    // file written with one would not be named Potěr there.
+    std::filesystem::create_directories(this.root / "Potěr");
+    std::filesystem::create_directories(this.root / "potkan");
     std::filesystem::create_directories(this.root / "Šumava");
     Panel panel(this.root);
-    check(panel.getEntries()[*panel.find("potě", 0, true)].name == "Potěr.mkv");
-    check(panel.getEntries()[*panel.find("POTĚ", 0, true)].name == "Potěr.mkv");
-    check(panel.getEntries()[*panel.find("pote", 0, true)].name == "Potěr.mkv"); // no exact one: accents ignored
+    check(panel.getEntries()[*panel.find("potě", 0, true)].name == "Potěr");
+    check(panel.getEntries()[*panel.find("POTĚ", 0, true)].name == "Potěr");
+    check(panel.getEntries()[*panel.find("pote", 0, true)].name == "Potěr"); // no exact one: accents ignored
     check(panel.getEntries()[*panel.find("sum", 0, true)].name == "Šumava");
     check(!panel.find("..", 0, true).hasValue() || panel.getEntries()[*panel.find("..", 0, true)].name != "..");
   }
