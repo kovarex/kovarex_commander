@@ -1,0 +1,14 @@
+requires config::platform == Platform::Windows;
+
+extern "C" FILE* _wfopen(const wchar_t* name, const wchar_t* mode);
+
+// A file opened by its path for a copy's bytes ("rb" or "wb"): Windows' narrow fopen would read the name in
+// the ANSI code page, so the path goes as UTF-16 to _wfopen.
+FILE* openFile(const std::filesystem::path& path, const char* mode)
+{
+  std::WString wide = path.wstring();
+  std::WString wideMode;
+  for (const char* c = mode; *c; ++c)
+    wideMode.push_back(wchar_t(*c));
+  return _wfopen(wide.c_str(), wideMode.c_str());
+}

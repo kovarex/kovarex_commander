@@ -81,5 +81,52 @@ suite FileJobs
     check(failing.finished.load());
   }
 
+  test CopiesABigFileInChunksWithProgress : TemporaryTree
+  {
+    std::String data(3 * 1024 * 1024 + 5, 'k');
+    TemporaryTree::write(this.root / "big.bin", data);
+    std::filesystem::permissions(this.root / "big.bin", std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+    std::filesystem::file_time_type then = std::filesystem::last_write_time(this.root / "big.bin") - std::Hours(30);
+    std::filesystem::last_write_time(this.root / "big.bin", then);
+    std::filesystem::create_directory(this.root / "target");
+    FileJob job(JobKind::Copy, Paths{this.root / "big.bin", this.root / "alpha"}, this.root / "target");
+    std::Vector<u64> seen;
+    job.afterChunk = [&job, &seen]() { seen.push_back(job.fileDoneBytes.load()); };
+    job.run(noTrash);
+    require(job.error().empty(), job.error());
+    // The bar moves within the file: four chunks of big.bin, then inner.txt's one.
+    check(seen.size() == 5 && seen[0] == 1024 * 1024 && seen[3] == data.size() && seen[4] == 1);
+    check(job.totalBytes.load() == data.size() + 1 && job.doneBytes.load() == data.size() + 1);
+    check(job.totalFiles.load() == 2 && job.filesStarted.load() == 2);
+    check(std::filesystem::file_size(this.root / "target" / "big.bin") == data.size());
+    check(std::filesystem::last_write_time(this.root / "target" / "big.bin") == then);
+    check(job.current().ends_with(std::toString("inner.txt")));
+  }
+
+  test CancelStopsMidFileAndRemovesThePart : TemporaryTree
+  {
+    TemporaryTree::write(this.root / "big.bin", std::String(4 * 1024 * 1024, 'k'));
+    std::filesystem::create_directory(this.root / "target");
+    FileJob job(JobKind::Copy, Paths{this.root / "big.bin", this.root / "zeta.txt"}, this.root / "target");
+    job.afterChunk = [&job]() { job.cancelRequested.store(true); };
+    job.run(noTrash);
+    check(job.error().empty() && job.finished.load());
+    check(job.doneBytes.load() == 1024 * 1024);
+    check(!std::filesystem::exists(this.root / "target" / "big.bin")); // no half a file
+    check(!std::filesystem::exists(this.root / "target" / "zeta.txt"));
+  }
+
   std::String noTrash(const std::filesystem::path&) { return std::String("no trash in tests"); }
+}
+
+suite ProgressText
+{
+  test ShortSizesAndDurations
+  {
+    check(Format::shortSize(512) == "512 B");
+    check(Format::shortSize(3400000) == "3.4 MB");
+    check(Format::shortSize(12000000000) == "12.0 GB");
+    check(Format::shortSize(999999) == "1000.0 kB" || Format::shortSize(999999) == "1.0 MB");
+    check(Format::duration(7) == "0:07" && Format::duration(754) == "12:34" && Format::duration(3723) == "1:02:03");
+  }
 }

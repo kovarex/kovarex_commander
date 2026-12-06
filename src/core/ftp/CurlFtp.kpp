@@ -376,7 +376,7 @@ private:
       else
         std::filesystem::remove(target);
     }
-    job.setCurrent(entry.name);
+    job.beginFile(entry.name, target.string(), entry.size);
     session.download(inside, target, job);
   }
 
@@ -413,7 +413,7 @@ private:
       job.skippedItems.store(job.skippedItems.load() + 1);
       return job.addDone(size);
     }
-    job.setCurrent(local.filename().string());
+    job.beginFile(local.string(), inside.generic_string(), size);
     session.upload(local, inside, job);
   }
 

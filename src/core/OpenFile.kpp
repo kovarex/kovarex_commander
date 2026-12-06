@@ -1,0 +1,8 @@
+requires config::platform != Platform::Windows;
+
+// A file opened by its path for a copy's bytes ("rb" or "wb"): POSIX takes the path's UTF-8 as it is.
+FILE* openFile(const std::filesystem::path& path, const char* mode)
+{
+  std::String name = path.string();
+  return fopen(name.c_str(), mode);
+}

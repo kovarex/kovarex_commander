@@ -35,22 +35,49 @@ public:
     if (!this.dialog && g_get_monotonic_time() - this.started > 300000)
       this.showDialog();
     if (this.dialog)
-    {
-      u64 total = this.job->totalBytes.load();
-      u64 done = this.job->doneBytes.load();
-      if (total > 0)
-        gtk_progress_bar_set_fraction((GtkProgressBar*)this.bar, f64(done) / f64(total));
-      else
-        gtk_progress_bar_pulse((GtkProgressBar*)this.bar);
-      std::String text = std::toString(this.job->current(), "  (", Format::size(done), " of ", Format::size(total), " bytes)");
-      gtk_label_set_text((GtkLabel*)this.label, text.c_str());
-    }
+      this.update();
     return true;
   }
 
-  void cancel() { this.job->cancelRequested.store(true); }
+  void cancel()
+  {
+    this.job->cancelRequested.store(true);
+    gtk_label_set_text((GtkLabel*)this.info, "Cancelling...");
+  }
 
 private:
+  // What the worker's atomics say, read on the UI thread: the file "from → to" and its bar, the job's bar,
+  // and "1.2 GB of 4.0 GB · file 3 of 10 · 180.0 MB/s · 0:17 left".
+  void update()
+  {
+    u64 total = this.job->totalBytes.load();
+    u64 done = this.job->doneBytes.load();
+    u64 fileTotal = this.job->fileBytes.load();
+    u64 fileDone = this.job->fileDoneBytes.load();
+    gtk_label_set_text((GtkLabel*)this.label, this.job->current().c_str());
+    f64 fileFraction = fileTotal > 0 ? std::min(f64(fileDone) / f64(fileTotal), 1.0) : 0.0;
+    gtk_progress_bar_set_fraction((GtkProgressBar*)this.fileBar, fileFraction);
+    if (total > 0)
+      gtk_progress_bar_set_fraction((GtkProgressBar*)this.bar, std::min(f64(done) / f64(total), 1.0));
+    else
+      gtk_progress_bar_pulse((GtkProgressBar*)this.bar);
+    if (this.job->cancelRequested.load())
+      return;
+    std::String text = std::toString(Format::shortSize(done), " of ", Format::shortSize(total));
+    u64 files = this.job->totalFiles.load();
+    if (files > 0)
+      text << "  ·  file " << std::toString(std::min(this.job->filesStarted.load(), files)) << " of " << std::toString(files);
+    f64 seconds = f64(g_get_monotonic_time() - this.started) / 1e6;
+    if (seconds > 0.5 && done > 0)
+    {
+      f64 speed = f64(done) / seconds;
+      text << "  ·  " << Format::shortSize(u64(speed)) << "/s";
+      if (total > done)
+        text << "  ·  " << Format::duration(u64(f64(total - done) / speed + 0.5)) << " left";
+    }
+    gtk_label_set_text((GtkLabel*)this.info, text.c_str());
+  }
+
   void showDialog()
   {
     const char* titles[4] = {"Copying", "Moving", "Moving to the trash", "Deleting"};
@@ -65,12 +92,17 @@ private:
     this.label = gtk_label_new(nullptr);
     gtk_label_set_xalign((GtkLabel*)this.label, 0);
     gtk_label_set_ellipsize((GtkLabel*)this.label, PANGO_ELLIPSIZE_MIDDLE);
+    this.fileBar = gtk_progress_bar_new();
     this.bar = gtk_progress_bar_new();
+    this.info = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)this.info, 0);
     GtkWidget* cancel = gtk_button_new_with_label("Cancel");
     gtk_widget_set_halign(cancel, GTK_ALIGN_END);
     gtkConnect(cancel, "clicked", (GCallback)gtkJobRunCancel, &this);
     gtk_box_append((GtkBox*)box, this.label);
+    gtk_box_append((GtkBox*)box, this.fileBar);
     gtk_box_append((GtkBox*)box, this.bar);
+    gtk_box_append((GtkBox*)box, this.info);
     gtk_box_append((GtkBox*)box, cancel);
     gtk_window_set_child((GtkWindow*)this.dialog, box);
     // The window may go before the job ends (the main window closed): then the pointer is null, never stale.
@@ -85,7 +117,9 @@ private:
   i64 started = 0;
   GtkWidget* dialog = nullptr;
   GtkWidget* label = nullptr;
-  GtkWidget* bar = nullptr;
+  GtkWidget* fileBar = nullptr; // the file being copied
+  GtkWidget* bar = nullptr;     // the whole job
+  GtkWidget* info = nullptr;    // bytes, files, speed, time left
 };
 
 // The desktop's trash (GIO: ~/.local/share/Trash, or a disk's own .Trash-UID): called on the worker thread.

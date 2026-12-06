@@ -42,6 +42,31 @@ namespace Format
     return out;
   }
 
+  // Bytes for a progress line: "512 B", "3.4 MB", "12.0 GB" (decimal units, one digit after the point).
+  std::String shortSize(u64 bytes)
+  {
+    const char* units[5] = {"B", "kB", "MB", "GB", "TB"};
+    if (bytes < 1000)
+      return std::toString(bytes, " B");
+    u64 scale = 1000;
+    usize unit = 1;
+    while (unit < 4 && bytes >= scale * 1000)
+    {
+      scale *= 1000;
+      ++unit;
+    }
+    u64 tenths = (bytes * 10 + scale / 2) / scale;
+    return std::toString(tenths / 10, ".", tenths % 10, " ", units[unit]);
+  }
+
+  // Seconds as "0:07", "12:34" or "1:02:03".
+  std::String duration(u64 seconds)
+  {
+    if (seconds >= 3600)
+      return std::toString(seconds / 3600, ":", std::zeroPadded(seconds / 60 % 60, 2), ":", std::zeroPadded(seconds % 60, 2));
+    return std::toString(seconds / 60, ":", std::zeroPadded(seconds % 60, 2));
+  }
+
   // "2026-12-04 21:05" in UTC: kpp's stdlib has no time zones yet (docs/stdlib/time.md), so local time
   // comes with the platform layer.
   std::String time(std::filesystem::file_time_type modified)

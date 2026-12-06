@@ -224,7 +224,7 @@ private:
       else
         std::filesystem::remove(to);
     }
-    job.setCurrent(to.filename().string());
+    job.beginFile(This::nameOf(item), to.string(), size);
     if (type == This::linkType)
     {
       const char* target = archive_entry_symlink(item);

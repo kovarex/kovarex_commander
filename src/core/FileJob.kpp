@@ -87,17 +87,21 @@ public:
         throw std::RuntimeError(this.from->unsupported());
       if (this.into && this.kind != JobKind::Copy && this.kind != JobKind::Move)
         throw std::RuntimeError(this.into->unsupported());
+      // The plan first, on this thread: the bytes and files to go, for the progress window.
       if (this.kind == JobKind::Copy || this.kind == JobKind::Move)
         for (const std::filesystem::path& source : this.sources)
         {
-          u64 size = this.from ? this.from->sizeOf(this.inside(source)) : This::sizeOf(source);
+          u64 files = 0;
+          u64 size = this.from ? this.from->sizeOf(this.inside(source)) : This::measure(source, files);
           this.totalBytes.store(this.totalBytes.load() + size);
+          this.totalFiles.store(this.totalFiles.load() + files);
         }
       for (const std::filesystem::path& source : this.sources)
       {
         if (this.cancelRequested.load())
           break;
-        this.setCurrent(source.filename().string());
+        if (this.kind == JobKind::Trash || this.kind == JobKind::Delete)
+          this.beginFile(source.string(), std::StringView(), 0);
         switch (this.kind)
         {
           case JobKind::Copy:
@@ -135,10 +139,13 @@ public:
     this.finished.store(true);
   }
 
+  // The file being worked on: "from → to" (only from for a delete).
   std::String current()
   {
     std::LockGuard<std::Mutex> lock(this.mutex);
-    return this.currentName;
+    if (this.currentTo.empty())
+      return this.currentFrom;
+    return std::toString(this.currentFrom, "  →  ", this.currentTo);
   }
 
   std::String error()
@@ -154,6 +161,11 @@ public:
   std::Atomic<u64> totalBytes = 0; // of the files a copy or move takes, counted first
   std::Atomic<u64> doneBytes = 0;
   std::Atomic<u64> doneItems = 0;  // sources done
+  std::Atomic<u64> totalFiles = 0; // the files a local copy or move takes (0: not known, a server's)
+  std::Atomic<u64> filesStarted = 0;
+  std::Atomic<u64> fileBytes = 0;     // of the file being copied, its size
+  std::Atomic<u64> fileDoneBytes = 0; // and what of it is done
+  std::Function<void()> afterChunk;   // called on the worker after each chunk of a local copy (tests)
   std::Atomic<bool> cancelRequested = false; // checked between files
   std::Atomic<bool> finished = false;
   std::Atomic<u64> skippedItems = 0; // files a server's store left as they were (the Skip policy)
@@ -193,12 +205,66 @@ private:
       else
         std::filesystem::remove(to);
     }
-    this.setCurrent(from.filename().string());
+    this.beginFile(from.string(), to.string(), size);
     if (std::filesystem::is_symlink(status))
       std::filesystem::copy_symlink(from, to);
     else
-      std::filesystem::copy_file(from, to, std::filesystem::copy_options::overwrite_existing);
-    this.addDone(size);
+      this.copyBytes(from, to);
+  }
+
+  // A file's bytes in chunks of 1 MiB, each counted, the job's cancel asked between them: a big file moves
+  // the progress bars and stops when asked, its half-written copy removed. The copy gets the source's
+  // permissions and modification time, as Total Commander's does.
+  void copyBytes(const std::filesystem::path& from, const std::filesystem::path& to)
+  {
+    FILE* in = openFile(from, "rb");
+    if (!in)
+      throw std::RuntimeError(std::toString("cannot read ", from.string()));
+    FILE* out = openFile(to, "wb");
+    if (!out)
+    {
+      fclose(in);
+      throw std::RuntimeError(std::toString("cannot write ", to.string()));
+    }
+    if (this.buffer.empty())
+      this.buffer.resize(1 << 20);
+    bool failed = false;
+    bool cancelled = false;
+    while (true)
+    {
+      if (this.cancelRequested.load())
+      {
+        cancelled = true;
+        break;
+      }
+      usize read = fread(this.buffer.data(), 1, this.buffer.size(), in);
+      if (read == 0)
+      {
+        failed = ferror(in) != 0;
+        break;
+      }
+      if (fwrite(this.buffer.data(), 1, read, out) != read)
+      {
+        failed = true;
+        break;
+      }
+      this.addDone(read);
+      if (this.afterChunk)
+        this.afterChunk();
+    }
+    fclose(in);
+    failed = fclose(out) != 0 || failed;
+    std::ErrorCode ignored;
+    if (cancelled || failed)
+    {
+      std::filesystem::remove(to, ignored);
+      if (failed)
+        throw std::RuntimeError(std::toString("cannot copy ", from.filename().string(), " to ", to.string()));
+      return;
+    }
+    std::filesystem::perms permissions = std::filesystem::status(from).permissions();
+    std::filesystem::permissions(to, permissions, std::filesystem::perm_options::replace, ignored);
+    std::filesystem::last_write_time(to, std::filesystem::last_write_time(from), ignored);
   }
 
   // A rename where it can be one (the same file system, nothing in the way), else a copy and a removal.
@@ -225,29 +291,50 @@ public:
   // The bytes of the files under a path; a link counts as nothing.
   static u64 sizeOf(const std::filesystem::path& path)
   {
+    u64 files = 0;
+    return This::measure(path, files);
+  }
+
+  // The bytes of the files under a path, and how many files there are.
+  static u64 measure(const std::filesystem::path& path, u64& files)
+  {
     std::ErrorCode ignored;
     std::filesystem::file_status status = std::filesystem::symlink_status(path, ignored);
-    if (std::filesystem::is_regular_file(status))
-      return std::filesystem::file_size(path, ignored);
     if (!std::filesystem::is_directory(status))
-      return 0;
+    {
+      ++files;
+      return std::filesystem::is_regular_file(status) ? std::filesystem::file_size(path, ignored) : 0;
+    }
     u64 total = 0;
     for (const std::filesystem::directory_entry& item : std::filesystem::recursive_directory_iterator(path, ignored))
     {
       std::filesystem::file_status itemStatus = std::filesystem::symlink_status(item.path(), ignored);
       if (std::filesystem::is_regular_file(itemStatus))
         total += std::filesystem::file_size(item.path(), ignored);
+      if (!std::filesystem::is_directory(itemStatus))
+        ++files;
     }
     return total;
   }
 
-  // For a FileSystem's fetch and store.
-  void addDone(u64 bytes) { this.doneBytes.store(this.doneBytes.load() + bytes); }
-
-  void setCurrent(std::StringView name)
+  // For a FileSystem's fetch and store as for the local copy: bytes done, of the file and of the job.
+  void addDone(u64 bytes)
   {
-    std::LockGuard<std::Mutex> lock(this.mutex);
-    this.currentName = std::String(name);
+    this.doneBytes.store(this.doneBytes.load() + bytes);
+    this.fileDoneBytes.store(this.fileDoneBytes.load() + bytes);
+  }
+
+  // A file starts: where from, where to, its size.
+  void beginFile(std::StringView from, std::StringView to, u64 size)
+  {
+    {
+      std::LockGuard<std::Mutex> lock(this.mutex);
+      this.currentFrom = std::String(from);
+      this.currentTo = std::String(to);
+    }
+    this.fileBytes.store(size);
+    this.fileDoneBytes.store(0);
+    this.filesStarted.store(this.filesStarted.load() + 1);
   }
 
 private:
@@ -255,7 +342,9 @@ private:
 
   std::filesystem::path inside(const std::filesystem::path& source) const { return source.lexically_relative(this.from->root()); }
 
-  std::Mutex mutex; // guards the two texts
-  std::String currentName;
+  std::Mutex mutex; // guards the texts
+  std::String currentFrom;
+  std::String currentTo;
+  std::Vector<char> buffer; // a copy's chunk, made once
   std::String errorText;
 };
