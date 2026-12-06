@@ -188,3 +188,48 @@ suite Formatting
     check(commander.activeSide() == Side::Right);
   }
 }
+
+// Names as people read them: Czech letters, cases and accents.
+suite TextFolding
+{
+  test FoldsCaseAndAccents
+  {
+    check(TextFold::fold("PotĚr ŠÍLENÝ", false) == TextFold::fold("potěr šílený", false));
+    check(TextFold::fold("Potěr", true) == TextFold::fold("poter", true));
+    check(TextFold::fold("Ελλάδα Ёлка", false) == TextFold::fold("ελλάδα ёлка", false));
+    check(TextFold::fold("e\xcc\x8c", true) == TextFold::fold("ě", true)); // decomposed: e and a combining caron
+  }
+
+  test SortsAccentsBesideTheirLetters
+  {
+    check(TextFold::compare("era", "ěra") < 0);
+    check(TextFold::compare("ěra", "ex") < 0);
+    check(TextFold::compare("Šárka", "zebra") < 0);
+    check(TextFold::compare("čaj", "dům") < 0);
+    check(TextFold::compare("Alpha", "beta") < 0 && TextFold::compare("beta", "Alpha") > 0);
+    check(TextFold::compare("same", "same") == 0);
+  }
+
+  test MatchesWildcardsOverCharacters
+  {
+    check(TextFold::wildcard("Potěr.MKV", "pot?r.*"));
+    check(TextFold::wildcard("ŽLUŤOUČKÝ.txt", "*ťou*"));
+    check(!TextFold::wildcard("potěr.mkv", "*.avi"));
+  }
+}
+
+suite QuickSearchCzech
+{
+  test FindsWithAndWithoutAccents : TemporaryTree
+  {
+    TemporaryTree::write(this.root / "Potěr.mkv", "x");
+    TemporaryTree::write(this.root / "potkan.txt", "x");
+    std::filesystem::create_directories(this.root / "Šumava");
+    Panel panel(this.root);
+    check(panel.getEntries()[*panel.find("potě", 0, true)].name == "Potěr.mkv");
+    check(panel.getEntries()[*panel.find("POTĚ", 0, true)].name == "Potěr.mkv");
+    check(panel.getEntries()[*panel.find("pote", 0, true)].name == "Potěr.mkv"); // no exact one: accents ignored
+    check(panel.getEntries()[*panel.find("sum", 0, true)].name == "Šumava");
+    check(!panel.find("..", 0, true).hasValue() || panel.getEntries()[*panel.find("..", 0, true)].name != "..");
+  }
+}

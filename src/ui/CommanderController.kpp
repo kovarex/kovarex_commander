@@ -90,6 +90,8 @@ public:
         this.connect();
       case Key::Disconnect:
         this.disconnect();
+      case Key::NextMatch, Key::PreviousMatch:
+        return true; // only during a quick search
     }
     return true;
   }
@@ -143,17 +145,20 @@ public:
   }
 
 private:
-  // A key during a quick search: Up and Down go to the previous and next match, Backspace takes back a
-  // character; Escape ends it, and any other key ends it and does its own work (Enter opens).
+  // A key during a quick search. It takes only Backspace (a character back; the search ends with its last
+  // one), Escape (ends it) and Ctrl+Down/Ctrl+Up (the next and previous match); typed text goes to handleText.
+  // Every other key ends the search and does its own work, from where the search put the cursor: Up, Down,
+  // PageDown, Enter, Tab, the F keys, as in Total Commander.
   bool searchKey(Key key)
   {
     Panel& panel = this.commander.activePanel();
     switch (key)
     {
-      case Key::Up, Key::Down:
+      case Key::NextMatch, Key::PreviousMatch:
         usize count = panel.getEntries().size();
-        usize from = key == Key::Down ? (panel.getCursor() + 1) % count : (panel.getCursor() + count - 1) % count;
-        if (std::Optional<usize> found = panel.find(this.search, from, key == Key::Down))
+        bool forward = key == Key::NextMatch;
+        usize from = forward ? (panel.getCursor() + 1) % count : (panel.getCursor() + count - 1) % count;
+        if (std::Optional<usize> found = panel.find(this.search, from, forward))
         {
           panel.setCursor(*found);
           this.window.showCursor(this.commander.activeSide());
@@ -163,7 +168,10 @@ private:
         while (!this.search.empty() && (u8(this.search.back()) & 0xc0) == 0x80)
           this.search.pop_back(); // the rest of a UTF-8 character
         this.search.pop_back();
-        this.window.showMessage(this.search.empty() ? "" : std::toString("Quick search: ", this.search));
+        if (this.search.empty())
+          this.endSearch();
+        else
+          this.window.showMessage(std::toString("Quick search: ", this.search));
         return true;
       case Key::Space:
         this.handleText(" ");

@@ -34,5 +34,7 @@ enum class Key : u8
   Parent,          // Ctrl+PageUp
   Root,            // Ctrl+backslash
   Connect,         // Ctrl+F: an FTP server
-  Disconnect       // Ctrl+Shift+F
+  Disconnect,      // Ctrl+Shift+F
+  NextMatch,       // Ctrl+Down: during a quick search
+  PreviousMatch    // Ctrl+Up
 };

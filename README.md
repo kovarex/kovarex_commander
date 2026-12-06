@@ -43,9 +43,13 @@ the panel showed; Tab switches panels, Ctrl+U swaps them; Ctrl+H hides or shows 
 (a panel also reloads by itself when its directory changes on disk); F10 or Ctrl+Q quits. Clicking a column
 header sorts by it, a double click opens.
 
-Typing letters is Total Commander's quick search: the cursor jumps to the first name that starts with the text
-(or else contains it), Up and Down go to the previous and next match, Backspace takes back a letter, Esc or
-Enter (which also opens) ends it.
+Typing letters is Total Commander's quick search: the cursor jumps to the first name that starts with the text,
+case ignored ("potě" finds "Potěr"), else to one that starts with it with accents ignored too ("pote" finds it as
+well), else to one that contains it. Text comes through the desktop's input method, so dead keys and compose
+work. The search takes only what is typed, Backspace (a character back) and Esc; Ctrl+Down and Ctrl+Up go to the
+next and previous match. Every other key ends it and does its own work from where it left the cursor: Up, Down,
+PageDown, Enter into the directory found, Tab, the F keys. Names sort the same way, accents beside their letters
+(Čech between Cech and Cedr).
 
 Archives are directories: Enter on a zip, 7z, rar, tar (gz, bz2, xz, zst), iso, cpio or cab opens it in the panel,
 `..` at its top leads back out, and a path can go inside one (`kovarex-commander ~/a.zip/docs`). F5 copies out of

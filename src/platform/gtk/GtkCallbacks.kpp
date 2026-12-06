@@ -83,3 +83,8 @@ extern "C" gboolean gtkPanelReloadDue(gpointer view)
 }
 
 extern "C" gboolean gtkBackgroundTaskPoll(gpointer task) { return ((GtkBackgroundTask*)task)->poll() ? 1 : 0; }
+
+extern "C" void gtkWindowTextCommitted(GtkIMContext*, const char* text, gpointer window)
+{
+  ((GtkCommanderWindow*)window)->textCommitted(text);
+}

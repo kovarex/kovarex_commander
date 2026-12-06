@@ -196,16 +196,54 @@ suite Controller
     Panel& panel = commander.panel(Side::Left);
     controller.handleText("b");
     check(panel.current()->name == "Beta");
-    controller.handleKey(Key::Down);
+    controller.handleKey(Key::NextMatch);
     check(panel.current()->name == "banana.c");
+    controller.handleKey(Key::PreviousMatch);
+    check(panel.current()->name == "Beta");
     controller.handleText("x");
-    check(panel.current()->name == "banana.c");
+    check(panel.current()->name == "Beta");
     check(window.calls.back() == "message Quick search: b  (no match)" || window.calls.back() == "cursor Left");
     controller.handleKey(Key::Escape);
     controller.handleText("ta");
     check(panel.current()->name == "Beta"); // no name starts with "ta": the first that contains it
     controller.handleKey(Key::Enter);
     check(panel.getDirectory() == this.root / "Beta");
+  }
+
+  // The search takes only text, Backspace and Escape: every other key ends it and does its own work.
+  test QuickSearchLeavesOtherKeysAlone : TemporaryTree
+  {
+    std::filesystem::create_directories(this.root / "Potěr");
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    controller.handleText("a");
+    check(panel.current()->name == "alpha");
+    controller.handleKey(Key::Down);
+    check(panel.current()->name == "Beta"); // moved, and the search is over:
+    controller.handleText("z");
+    check(panel.current()->name == "zeta.txt"); // a new one, from the top
+    controller.handleKey(Key::Up);
+    check(panel.current()->name == "banana.c");
+    controller.handleKey(Key::Home);
+    controller.handleText("pot");
+    controller.handleText("e"); // "pote": no name has it as typed, Potěr has it without the accent
+    check(panel.current()->name == "Potěr");
+    controller.handleKey(Key::Backspace);
+    controller.handleText("ě");
+    check(panel.current()->name == "Potěr");
+    controller.handleKey(Key::Backspace); // the whole of "ě" (two bytes) goes
+    check(window.calls.back() == "message Quick search: pot");
+    controller.handleKey(Key::Enter);
+    check(panel.getDirectory() == this.root / "Potěr");
+    controller.handleText("x");
+    controller.handleKey(Key::Backspace); // the search's last character: it ends
+    controller.handleKey(Key::Backspace); // and Backspace is the parent again
+    check(panel.getDirectory() == this.root);
+    controller.handleText("b");
+    controller.handleKey(Key::Tab);
+    check(commander.activeSide() == Side::Right);
   }
 
   test SpaceCountsADirectorysSize : TemporaryTree

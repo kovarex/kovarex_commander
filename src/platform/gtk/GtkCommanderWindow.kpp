@@ -41,6 +41,13 @@ public:
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     gtkConnect(keys, "key-pressed", (GCallback)gtkWindowKeyPressed, &this);
     gtk_widget_add_controller(this.window, keys);
+    // Typed text through the desktop's input method (GTK's IM context: dead keys and compose make "ě" from
+    // "ˇ" and "e"), for the keys the commander leaves: a second controller, after the focused widget.
+    GtkEventController* typing = gtk_event_controller_key_new();
+    this.input = gtk_im_multicontext_new();
+    gtk_event_controller_key_set_im_context((GtkEventControllerKey*)typing, this.input);
+    gtkConnect(this.input, "commit", (GCallback)gtkWindowTextCommitted, &this);
+    gtk_widget_add_controller(this.window, typing);
     gtkConnect(this.window, "close-request", (GCallback)gtkWindowCloseRequest, &this);
     if (options.exitAfterFirstFrame)
       gtk_widget_add_tick_callback(this.window, gtkWindowTick, &this, nullptr);
@@ -166,8 +173,8 @@ public:
     g_object_unref(gfile);
   }
 
-  // The commander's keys, and typed text for the quick search; every other key (and any with Super) goes on
-  // to GTK.
+  // The commander's keys; every other key (and any with Super) goes on to GTK, a printable one to the input
+  // method, whose text comes to textCommitted.
   bool keyPressed(u32 keyValue, GdkModifierType state)
   {
     bool control = (state & GDK_CONTROL_MASK) != 0;
@@ -182,13 +189,18 @@ public:
       key = This::plainKey(keyValue);
     if (key)
       return this.controller.handleKey(*key);
-    u32 character = gdk_keyval_to_unicode(keyValue);
-    if (control || alt || character < 0x20 || character == 0x7f)
-      return false;
-    std::String text;
-    std::appendUtf8(text, character);
-    this.controller.handleText(text);
-    return true;
+    return false;
+  }
+
+  // Text the input method made of what was typed (UTF-8): the quick search's.
+  void textCommitted(const char* text)
+  {
+    std::StringView typed(text ? text : "");
+    for (char c : typed)
+      if (u8(c) < 0x20 || c == 0x7f)
+        return; // a control character is no name's
+    if (!typed.empty())
+      this.controller.handleText(typed);
   }
 
   void directoryChanged(Side side) { this.controller.directoryChanged(side); }
@@ -351,6 +363,10 @@ private:
         return Key::Root;
       case GDK_KEY_f, GDK_KEY_F:
         return Key::Connect;
+      case GDK_KEY_Down, GDK_KEY_KP_Down:
+        return Key::NextMatch;
+      case GDK_KEY_Up, GDK_KEY_KP_Up:
+        return Key::PreviousMatch;
     }
     return std::Optional<Key>();
   }
@@ -369,6 +385,7 @@ private:
 
   NativeWindowOptions options;
   std::UniquePtr<GtkOmarchyTheme> theme;
+  GtkIMContext* input = nullptr; // the input method of typed text
   GtkWidget* window = nullptr;
   GtkWidget* status = nullptr;
   std::Deque<GtkFunctionKey> functionKeys; // the bar's buttons point at these
