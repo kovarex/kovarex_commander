@@ -19,6 +19,9 @@ public:
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) = 0;
   // A question answered by one of the choices, the index of which goes to chosen; a cancel calls nothing.
   virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) = 0;
+  // Alt+F1 and Alt+F2: a list of the drives and mounts (root, home, USB sticks, network shares) for a panel;
+  // chosen gets the one picked, nothing on a cancel.
+  virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path)> chosen) = 0;
   // Runs the job off the UI thread (with progress and a way to cancel it), then calls finished on the UI thread.
   virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) = 0;
   // Work off the UI thread (a directory's size), then done on the UI thread.

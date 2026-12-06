@@ -36,5 +36,7 @@ enum class Key : u8
   Connect,         // Ctrl+F: an FTP server
   Disconnect,      // Ctrl+Shift+F
   NextMatch,       // Ctrl+Down: during a quick search
-  PreviousMatch    // Ctrl+Up
+  PreviousMatch,   // Ctrl+Up
+  DriveLeft,       // Alt+F1: the left panel's drive chosen from a list
+  DriveRight       // Alt+F2
 };

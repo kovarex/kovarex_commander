@@ -44,6 +44,13 @@ public:
     finished();
   }
 
+  virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path)> chosen) override
+  {
+    this.calls.push_back(std::toString("drives ", side));
+    if (!this.cancel)
+      chosen(this.drive);
+  }
+
   virtual void runInBackground(std::Function<void()> work, std::Function<void()> done) override
   {
     work();
@@ -55,11 +62,31 @@ public:
   std::String answer;
   std::String secret; // what askSecret answers
   usize choice = 0;
+  std::filesystem::path drive; // what chooseDrive picks
   bool cancel = false;
 };
 
 suite Controller
 {
+  test DriveKeysMoveThatPanel : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    window.drive = this.root / "alpha";
+    controller.handleKey(Key::DriveRight);
+    check(window.calls[0] == "drives Right");
+    check(commander.activeSide() == Side::Right);
+    check(commander.panel(Side::Right).getDirectory() == this.root / "alpha");
+    check(commander.panel(Side::Left).getDirectory() == this.root);
+    check(window.calls.back() == "panel Right");
+    window.drive = this.root / "missing";
+    controller.handleKey(Key::DriveLeft);
+    check(commander.activeSide() == Side::Left);
+    check(commander.panel(Side::Left).getDirectory() == this.root);
+    check(window.calls.back().starts_with("message "));
+  }
+
   test KeysMoveTheCursor : TemporaryTree
   {
     Commander commander(this.root, this.root);

@@ -1,0 +1,145 @@
+requires config::platform == Platform::Linux;
+
+// The places a panel's directory can be on, for the line above it and the drive chooser (Alt+F1, Alt+F2):
+// the mounts of /proc/self/mountinfo, named by GIO where the desktop knows them (a USB stick's label under
+// /run/media/USER), and their free space.
+struct GtkDrive
+{
+  std::String name; // "USB DISK", "/", "nas"
+  std::filesystem::path root;
+  u64 available = 0;
+  u64 capacity = 0;
+};
+
+namespace GtkDrives
+{
+  // The mount point of the file system a directory is on: the longest mount point above it.
+  std::filesystem::path mountOf(const std::filesystem::path& directory)
+  {
+    std::filesystem::path best("/");
+    usize bestLength = 1;
+    std::String target = directory.string();
+    for (const std::filesystem::path& point : GtkDrives::mountPoints(false))
+    {
+      std::String text = point.string();
+      bool above = target == text || (target.starts_with(text) && (text == "/" || target[text.size()] == '/'));
+      if (above && text.size() > bestLength)
+      {
+        best = point;
+        bestLength = text.size();
+      }
+    }
+    return best;
+  }
+
+  // The desktop's name for the mount a directory is on (a stick's label), else its mount point.
+  std::String nameOf(const std::filesystem::path& directory)
+  {
+    std::filesystem::path point = GtkDrives::mountOf(directory);
+    std::String text = point.string();
+    GFile* file = g_file_new_for_path(text.c_str());
+    GMount* mount = g_file_find_enclosing_mount(file, nullptr, nullptr);
+    g_object_unref(file);
+    if (mount)
+    {
+      char* name = g_mount_get_name(mount);
+      std::String result(name ? name : text.c_str());
+      g_free(name);
+      g_object_unref(mount);
+      return result;
+    }
+    return text;
+  }
+
+  GtkDrive driveOf(const std::filesystem::path& directory)
+  {
+    GtkDrive drive;
+    drive.root = GtkDrives::mountOf(directory);
+    drive.name = GtkDrives::nameOf(directory);
+    std::ErrorCode error;
+    std::filesystem::space_info space = std::filesystem::space(directory, error);
+    if (!error)
+    {
+      drive.available = space.available;
+      drive.capacity = space.capacity;
+    }
+    return drive;
+  }
+
+  // What the chooser lists: the root, home, then removable, network and other mounted drives (no system
+  // mounts: /proc, /sys, /boot, snapshots and the like).
+  std::Vector<GtkDrive> all()
+  {
+    std::Vector<std::filesystem::path> roots;
+    roots.push_back(std::filesystem::path("/"));
+    if (const char* home = g_get_home_dir())
+      roots.push_back(std::filesystem::path(home));
+    for (const std::filesystem::path& point : GtkDrives::mountPoints(true))
+      if (std::find(roots.begin(), roots.end(), point) == roots.end())
+        roots.push_back(point);
+    std::Vector<GtkDrive> drives;
+    for (const std::filesystem::path& root : roots)
+    {
+      GtkDrive drive = GtkDrives::driveOf(root);
+      drive.root = root;
+      if (root.string() == g_get_home_dir())
+        drive.name = "home";
+      drives.push_back(std::move(drive));
+    }
+    return drives;
+  }
+
+  // /proc/self/mountinfo's mount points (the fifth field, "\040" for a space); userOnly: the ones a person
+  // works in, under /run/media, /media, /mnt or /home, or network file systems anywhere.
+  std::Vector<std::filesystem::path> mountPoints(bool userOnly)
+  {
+    std::Vector<std::filesystem::path> result;
+    std::InFileStream in("/proc/self/mountinfo");
+    std::String line;
+    while (std::getline(in, line))
+    {
+      std::Vector<std::String> fields;
+      std::String field;
+      for (char c : line)
+        if (c == ' ')
+        {
+          fields.push_back(field);
+          field.clear();
+        }
+        else
+          field.push_back(c);
+      fields.push_back(field);
+      if (fields.size() < 5)
+        continue;
+      std::String point = GtkDrives::unescape(fields[4]);
+      if (userOnly)
+      {
+        usize dash = std::find(fields.begin(), fields.end(), std::String("-")) - fields.begin();
+        std::String type = dash + 1 < fields.size() ? fields[dash + 1] : std::String();
+        bool network = type == "cifs" || type == "smb3" || type == "nfs" || type == "nfs4" || type.starts_with("fuse.sshfs");
+        bool place = point.starts_with("/run/media/") || point.starts_with("/media/") || point.starts_with("/mnt/") ||
+                     (point.starts_with("/home/") && point.find("/.") == std::String::npos);
+        if (!network && !place)
+          continue;
+      }
+      std::filesystem::path path(point);
+      if (std::find(result.begin(), result.end(), path) == result.end())
+        result.push_back(path);
+    }
+    return result;
+  }
+
+  std::String unescape(std::StringView text)
+  {
+    std::String result;
+    for (usize i = 0; i < text.size(); ++i)
+      if (text[i] == '\\' && i + 3 < text.size())
+      {
+        result.push_back(char((text[i + 1] - '0') * 64 + (text[i + 2] - '0') * 8 + (text[i + 3] - '0')));
+        i += 3;
+      }
+      else
+        result.push_back(text[i]);
+    return result;
+  }
+}

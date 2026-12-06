@@ -1,0 +1,65 @@
+requires config::platform == Platform::Linux;
+
+// Alt+F1 and Alt+F2, Total Commander's drive list: the root, home, USB sticks and network shares, each with its
+// free space; the drive of the panel's directory under the cursor. Enter (or a click) picks one, Escape closes.
+// It deletes itself when closed.
+class GtkDriveChooser
+{
+public:
+  GtkDriveChooser(GtkWindow* parent, Side side, const std::filesystem::path& current,
+                  std::Function<void(std::filesystem::path)> accept)
+    : accept(std::move(accept))
+    , drives(GtkDrives::all())
+  {
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_title((GtkWindow*)this.dialog, side == Side::Left ? "Left panel: drive" : "Right panel: drive");
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 560, -1);
+    GtkWidget* list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "kc-dialog");
+    std::filesystem::path mount = GtkDrives::mountOf(current);
+    GtkListBoxRow* selected = nullptr;
+    for (const GtkDrive& drive : this.drives)
+    {
+      std::String root = drive.root.string();
+      std::String text = std::toString(Format::freeSpace(drive.name, drive.available, drive.capacity), "    ", root);
+      GtkWidget* label = gtk_label_new(text.c_str());
+      gtk_label_set_xalign((GtkLabel*)label, 0);
+      gtk_list_box_append((GtkListBox*)list, label);
+      if (!selected || drive.root == mount)
+        selected = gtk_list_box_get_row_at_index((GtkListBox*)list, i32(&drive - this.drives.data()));
+    }
+    gtk_window_set_child((GtkWindow*)this.dialog, list);
+    gtkConnect(list, "row-activated", (GCallback)gtkDriveChosen, &this);
+    gtkConnect(this.dialog, "destroy", (GCallback)gtkDriveChooserDestroyed, &this);
+    GtkEventController* shortcuts = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut((GtkShortcutController*)shortcuts,
+                                         gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, (GdkModifierType)0),
+                                                          gtk_named_action_new("window.close")));
+    gtk_widget_add_controller(this.dialog, shortcuts);
+    gtk_window_present((GtkWindow*)this.dialog);
+    if (selected)
+    {
+      gtk_list_box_select_row((GtkListBox*)list, selected);
+      gtk_widget_grab_focus((GtkWidget*)selected);
+    }
+  }
+
+  void chosen(i32 index)
+  {
+    if (index < 0 || usize(index) >= this.drives.size())
+      return;
+    std::filesystem::path root = this.drives[usize(index)].root;
+    std::Function<void(std::filesystem::path)> callback = this.accept;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(root);
+  }
+
+  void destroyed() { delete &this; }
+
+private:
+  std::Function<void(std::filesystem::path)> accept;
+  std::Vector<GtkDrive> drives;
+  GtkWidget* dialog = nullptr;
+};

@@ -88,3 +88,27 @@ extern "C" void gtkWindowTextCommitted(GtkIMContext*, const char* text, gpointer
 {
   ((GtkCommanderWindow*)window)->textCommitted(text);
 }
+
+extern "C" gboolean gtkPanelDriveDue(gpointer view)
+{
+  ((GtkPanelView*)view)->driveDue();
+  return 0;
+}
+
+extern "C" gboolean gtkWindowDrivesDue(gpointer window)
+{
+  ((GtkCommanderWindow*)window)->refreshDrives();
+  return 1;
+}
+
+extern "C" void gtkWindowMountsChanged(GVolumeMonitor*, GMount*, gpointer window)
+{
+  ((GtkCommanderWindow*)window)->refreshDrives();
+}
+
+extern "C" void gtkDriveChosen(GtkListBox*, GtkListBoxRow* row, gpointer chooser)
+{
+  ((GtkDriveChooser*)chooser)->chosen(gtk_list_box_row_get_index(row));
+}
+
+extern "C" void gtkDriveChooserDestroyed(GtkWidget*, gpointer chooser) { ((GtkDriveChooser*)chooser)->destroyed(); }

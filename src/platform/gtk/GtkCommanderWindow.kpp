@@ -116,6 +116,30 @@ public:
     gtk_alert_dialog_choose(dialog, (GtkWindow*)this.window, nullptr, gtkChoiceAnswered, request);
   }
 
+  virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path)> chosen) override
+  {
+    new GtkDriveChooser((GtkWindow*)this.window, side, this.commander.panel(side).getDirectory(), std::move(chosen));
+  }
+
+  // Once the first listing is shown: the drive lines again every 5 seconds (free space changes) and when GIO
+  // sees a drive mounted or unmounted (a USB stick plugged in).
+  void watchMounts()
+  {
+    if (this.mounts)
+      return;
+    this.mounts = g_volume_monitor_get();
+    gtkConnect(this.mounts, "mount-added", (GCallback)gtkWindowMountsChanged, &this);
+    gtkConnect(this.mounts, "mount-removed", (GCallback)gtkWindowMountsChanged, &this);
+    g_timeout_add_seconds(5, gtkWindowDrivesDue, &this);
+  }
+
+  // The drive lines of both panels again: free space changes, a drive is plugged in or out.
+  void refreshDrives()
+  {
+    this.left->showDrive();
+    this.right->showDrive();
+  }
+
   virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
   {
     new GtkJobRun((GtkWindow*)this.window, job, std::move(finished));
@@ -297,6 +321,10 @@ private:
         return Key::Back;
       case GDK_KEY_Right, GDK_KEY_KP_Right:
         return Key::Forward;
+      case GDK_KEY_F1:
+        return Key::DriveLeft;
+      case GDK_KEY_F2:
+        return Key::DriveRight;
     }
     return std::Optional<Key>();
   }
@@ -373,7 +401,7 @@ private:
 
   // Compact rows as Total Commander's; the active panel's path in the theme's selection colours, the other
   // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
-  static const char* CSS = ".kc-path, .kc-status { padding: 3px 6px; }\n"
+  static const char* CSS = ".kc-path, .kc-status, .kc-drive, .kc-summary { padding: 3px 6px; }\n"
                            ".kc-dialog { margin: 14px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
@@ -392,5 +420,6 @@ private:
   std::UniquePtr<GtkPanelView> left;
   std::UniquePtr<GtkPanelView> right;
   GMainLoop* loop = nullptr;
+  GVolumeMonitor* mounts = nullptr;
   i32 ticks = 0;
 };

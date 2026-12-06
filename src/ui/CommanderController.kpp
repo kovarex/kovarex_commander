@@ -92,6 +92,8 @@ public:
         this.disconnect();
       case Key::NextMatch, Key::PreviousMatch:
         return true; // only during a quick search
+      case Key::DriveLeft, Key::DriveRight:
+        this.chooseDrive(key == Key::DriveLeft ? Side::Left : Side::Right);
     }
     return true;
   }
@@ -361,6 +363,19 @@ private:
         return this.window.showMessage(panel.error());
       this.window.showPanel(side);
       this.window.showMessage(std::toString("Connected to ", address.server()));
+    });
+  }
+
+  // Alt+F1, Alt+F2: the panel goes to the drive picked, and gets the focus.
+  void chooseDrive(Side side)
+  {
+    this.window.chooseDrive(side, [&this, side](std::filesystem::path root)
+    {
+      this.focus(side);
+      Panel& panel = this.commander.panel(side);
+      if (!panel.goTo(root))
+        return this.window.showMessage(panel.error());
+      this.window.showPanel(side);
     });
   }
 

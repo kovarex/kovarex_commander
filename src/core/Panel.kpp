@@ -128,6 +128,19 @@ public:
     return false;
   }
 
+  // A local directory chosen outright (a drive from Alt+F1): off any server first; on an error the panel stays
+  // where it was, on its server too.
+  bool goTo(const std::filesystem::path& directory)
+  {
+    std::SharedPtr<FileSystem> before = this.mounted;
+    if (this.mounted && !this.mounted->leadsOut())
+      this.mounted.reset();
+    if (this.load(directory))
+      return true;
+    this.mounted = before;
+    return false;
+  }
+
   // Ctrl+Shift+F: off the server, back to the last local directory the panel showed.
   bool leave()
   {

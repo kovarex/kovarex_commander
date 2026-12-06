@@ -235,3 +235,28 @@ suite QuickSearchCzech
     check(!panel.find("..", 0, true).hasValue() || panel.getEntries()[*panel.find("..", 0, true)].name != "..");
   }
 }
+
+// Total Commander's lines around a panel.
+suite PanelLines
+{
+  test CountsMarkedAgainstAll : TemporaryTree
+  {
+    Panel panel(this.root);
+    panel.moveCursorTo("zeta.txt");
+    panel.toggleSelection();
+    panel.moveCursorTo("alpha");
+    panel.toggleSelection();
+    PanelSummary counts = PanelSummary::of(panel.getEntries());
+    check(counts.files == 3 && counts.directories == 2 && counts.selectedFiles == 1 && counts.selectedDirectories == 1);
+    check(counts.bytes == 13 && counts.selectedBytes == 7);
+    check(Format::summary(counts) == "1 k / 1 k in 1 / 3 file(s), 1 / 2 dir(s)");
+  }
+
+  test WritesKilobytesAsTotalCommander
+  {
+    check(Format::kilobytes(0) == "0 k" && Format::kilobytes(1) == "1 k" && Format::kilobytes(1024) == "1 k");
+    std::String gap = "\xe2\x80\xaf"; // U+202F
+    check(Format::kilobytes(1263616000) == std::toString("1", gap, "234", gap, "000 k"));
+    check(Format::freeSpace("USB", 2048, 1048576) == std::toString("[USB]  2 k of 1", gap, "024 k free"));
+  }
+}

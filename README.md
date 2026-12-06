@@ -43,6 +43,14 @@ the panel showed; Tab switches panels, Ctrl+U swaps them; Ctrl+H hides or shows 
 (a panel also reloads by itself when its directory changes on disk); F10 or Ctrl+Q quits. Clicking a column
 header sorts by it, a double click opens.
 
+As in Total Commander, the line above each panel names its drive and its free space ("[USB DISK]  12 345 678 k
+of 31 250 000 k free": a USB stick's label as the desktop knows it, else the mount point), an archive's name and
+size, or the FTP server; it is updated when the panel moves, after a copy and every 5 seconds, and when a drive is
+plugged in or out. The line under each panel counts the marked entries against all of them ("0 k / 1 234 k in
+0 / 15 file(s), 0 / 3 dir(s)"). Alt+F1 and Alt+F2 open the drive list for the left and right panel: the root,
+home, USB sticks and other drives under /run/media, /media and /mnt, and network shares, each with its free
+space; Enter takes the panel there.
+
 Typing letters is Total Commander's quick search: the cursor jumps to the first name that starts with the text,
 case ignored ("potě" finds "Potěr"), else to one that starts with it with accents ignored too ("pote" finds it as
 well), else to one that contains it. Text comes through the desktop's input method, so dead keys and compose

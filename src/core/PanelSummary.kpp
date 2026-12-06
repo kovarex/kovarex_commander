@@ -1,0 +1,29 @@
+// What the line under a panel counts, Total Commander's "0 k / 1 234 k in 0 / 15 file(s), 0 / 3 dir(s)":
+// the marked entries against all of them ("..": none).
+struct PanelSummary
+{
+  static PanelSummary of(const std::Vector<FileEntry>& entries)
+  {
+    PanelSummary summary;
+    for (const FileEntry& entry : entries)
+    {
+      if (entry.isParentLink())
+        continue;
+      u64 size = entry.isDirectory && !entry.sizeKnown ? 0 : entry.size;
+      (entry.isDirectory ? summary.directories : summary.files) += 1;
+      summary.bytes += size;
+      if (!entry.selected)
+        continue;
+      (entry.isDirectory ? summary.selectedDirectories : summary.selectedFiles) += 1;
+      summary.selectedBytes += size;
+    }
+    return summary;
+  }
+
+  u64 selectedBytes = 0;
+  u64 bytes = 0;
+  u64 selectedFiles = 0;
+  u64 files = 0;
+  u64 selectedDirectories = 0;
+  u64 directories = 0;
+};

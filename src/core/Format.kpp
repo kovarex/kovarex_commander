@@ -42,6 +42,35 @@ namespace Format
     return out;
   }
 
+  // Kilobytes as Total Commander's status lines write them: "1 234 k", rounded up so that a byte is "1 k",
+  // the thousands apart by a narrow no-break space (U+202F).
+  std::String kilobytes(u64 bytes)
+  {
+    std::String digits = std::toString((bytes + 1023) / 1024);
+    std::String result;
+    for (usize i = 0; i < digits.size(); ++i)
+    {
+      if (i > 0 && (digits.size() - i) % 3 == 0)
+        result << "\xe2\x80\xaf"; // U+202F in UTF-8
+      result.push_back(digits[i]);
+    }
+    return result << " k";
+  }
+
+  // The line under a panel: "0 k / 1 234 k in 0 / 15 file(s), 0 / 3 dir(s)".
+  std::String summary(const PanelSummary& counts)
+  {
+    return std::toString(Format::kilobytes(counts.selectedBytes), " / ", Format::kilobytes(counts.bytes), " in ",
+                         counts.selectedFiles, " / ", counts.files, " file(s), ", counts.selectedDirectories, " / ",
+                         counts.directories, " dir(s)");
+  }
+
+  // The line above a panel: "[USB DISK]  12 345 678 k of 31 250 000 k free".
+  std::String freeSpace(std::StringView label, u64 available, u64 capacity)
+  {
+    return std::toString("[", label, "]  ", Format::kilobytes(available), " of ", Format::kilobytes(capacity), " free");
+  }
+
   // Bytes for a progress line: "512 B", "3.4 MB", "12.0 GB" (decimal units, one digit after the point).
   std::String shortSize(u64 bytes)
   {

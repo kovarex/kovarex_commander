@@ -11,6 +11,8 @@ public:
   {
     this.box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(this.box, "kc-panel");
+    this.driveLabel = This::lineLabel("kc-drive");
+    gtk_box_append((GtkBox*)this.box, this.driveLabel);
     this.pathLabel = gtk_label_new(nullptr);
     gtk_label_set_xalign((GtkLabel*)this.pathLabel, 0);
     gtk_label_set_ellipsize((GtkLabel*)this.pathLabel, PANGO_ELLIPSIZE_START);
@@ -37,6 +39,8 @@ public:
     gtk_scrolled_window_set_child((GtkScrolledWindow*)scrolled, this.view);
     gtk_widget_set_vexpand(scrolled, 1);
     gtk_box_append((GtkBox*)this.box, scrolled);
+    this.summaryLabel = This::lineLabel("kc-summary");
+    gtk_box_append((GtkBox*)this.box, this.summaryLabel);
   }
 
   // The listing changed: the path, every row (a splice of the whole model rebinds the visible ones) and the
@@ -57,6 +61,53 @@ public:
     gtk_column_view_sort_by_column((GtkColumnView*)this.view, this.columns[usize(panel.getSortMode())], order);
     this.updating = false;
     this.showCursor();
+    this.showSummary();
+    // The drive's name and free space ask GIO (and on the first call start its volume monitor): later, when
+    // the listing is on screen.
+    if (!this.drivePending)
+    {
+      this.drivePending = true;
+      g_idle_add(gtkPanelDriveDue, &this);
+    }
+  }
+
+  void driveDue()
+  {
+    this.drivePending = false;
+    this.owner.watchMounts();
+    this.showDrive();
+  }
+
+  // The line above the list: the drive's name and its free space ("[USB DISK]  12 345 k of 31 250 k free"),
+  // an archive's name and size, a server's address.
+  void showDrive()
+  {
+    const Panel& panel = this.panel();
+    std::String text;
+    if (const std::SharedPtr<FileSystem>& place = panel.getFileSystem())
+    {
+      if (place->leadsOut())
+      {
+        std::ErrorCode error;
+        u64 size = std::filesystem::file_size(place->root(), error);
+        text = std::toString("[", place->root().filename().string(), "]  ", Format::kilobytes(error ? 0 : size), " archive");
+      }
+      else
+        text = std::toString("[", place->title(std::filesystem::path()), "]");
+    }
+    else
+    {
+      GtkDrive drive = GtkDrives::driveOf(panel.getDirectory());
+      text = Format::freeSpace(drive.name, drive.available, drive.capacity);
+    }
+    gtk_label_set_text((GtkLabel*)this.driveLabel, text.c_str());
+  }
+
+  // The line under the list: the marked entries' size and count against all of them.
+  void showSummary()
+  {
+    std::String text = Format::summary(PanelSummary::of(this.panel().getEntries()));
+    gtk_label_set_text((GtkLabel*)this.summaryLabel, text.c_str());
   }
 
   // One row again: splicing it in anew makes GTK bind it again.
@@ -66,6 +117,7 @@ public:
     this.updating = true;
     gtk_string_list_splice(this.rows, u32(row), 1, empty);
     this.updating = false;
+    this.showSummary();
   }
 
   void showCursor()
@@ -218,6 +270,15 @@ private:
 
   const Panel& panel() const { return this.owner.commander.panel(this.side); }
 
+  static GtkWidget* lineLabel(const char* style)
+  {
+    GtkWidget* label = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)label, 0);
+    gtk_label_set_ellipsize((GtkLabel*)label, PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(label, style);
+    return label;
+  }
+
   const FileEntry* entryOf(GtkColumnViewCell* cell) const
   {
     const std::Vector<FileEntry>& entries = this.panel().getEntries();
@@ -256,7 +317,10 @@ private:
 
   GtkCommanderWindow& owner;
   Side side;
+  GtkWidget* driveLabel = nullptr;
   GtkWidget* pathLabel = nullptr;
+  GtkWidget* summaryLabel = nullptr;
+  bool drivePending = false;
   GtkWidget* view = nullptr;
   GtkStringList* rows = nullptr;
   GtkSingleSelection* selection = nullptr;
