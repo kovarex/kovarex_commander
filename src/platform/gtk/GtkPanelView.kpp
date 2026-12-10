@@ -270,6 +270,8 @@ public:
     this.owner.directoryChanged(this.side);
   }
 
+  GtkWidget* driveLine() { return this.driveLabel; } // where Alt+F1's and Alt+F2's list drops down from
+
   GtkWidget* box = nullptr;
 
 private:

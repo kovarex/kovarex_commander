@@ -122,16 +122,19 @@ public:
     gtk_alert_dialog_choose(dialog, (GtkWindow*)this.window, nullptr, gtkChoiceAnswered, request);
   }
 
-  virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path)> chosen) override
+  // The list drops down from the drive line of the panel it switches.
+  virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path, bool)> chosen) override
   {
     // Free space asks every drive, a network share that does not answer too: off the UI thread.
     std::SharedPtr<std::Vector<GtkDrive>> drives = std::makeShared<std::Vector<GtkDrive>>();
     std::filesystem::path current = this.commander.panel(side).getDirectory();
-    GtkWindow* parent = (GtkWindow*)this.window;
-    this.runInBackground([drives]() { *drives = GtkDrives::measureAll(); }, [drives, parent, side, current, chosen]()
+    const Panel& otherPanel = this.commander.panel(side.other());
+    std::filesystem::path other = otherPanel.isLocal() ? otherPanel.getDirectory() : std::filesystem::path();
+    GtkWidget* anchor = this.view(side).driveLine();
+    this.runInBackground([drives]() { *drives = GtkDrives::measureAll(); }, [drives, anchor, current, other, chosen]()
     {
       GtkDrives::name(*drives);
-      new GtkDriveChooser(parent, side, current, chosen, std::move(*drives));
+      new GtkDriveChooser(anchor, current, other, chosen, std::move(*drives));
     });
   }
 
@@ -417,6 +420,7 @@ private:
   // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
   static const char* CSS = ".kc-path, .kc-status, .kc-drive, .kc-summary { padding: 3px 6px; }\n"
                            ".kc-dialog { margin: 14px; }\n"
+                           ".kc-drives row { padding: 3px 8px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"

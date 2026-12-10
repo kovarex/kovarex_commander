@@ -1,45 +1,50 @@
 requires config::platform == Platform::Linux;
 
 // Alt+F1 and Alt+F2, Total Commander's drive list: the root, home, USB sticks and network shares, each with its
-// free space; the drive of the panel's directory under the cursor. Enter (or a click) picks one, Escape closes.
-// It deletes itself when closed.
+// free space, dropping down from the drive line of the panel it switches (a popover: GTK places it, on Wayland
+// too), the drive of the panel's directory under the cursor. Enter (or a click) picks one, Escape closes. The
+// drive the other panel is on opens the other panel's directory, as in Total Commander: both panels on the
+// same directory in two keys. It deletes itself when closed.
 class GtkDriveChooser
 {
 public:
-  // drives: GtkDrives::measureAll's, measured off the UI thread and named.
-  GtkDriveChooser(GtkWindow* parent, Side side, const std::filesystem::path& current,
-                  std::Function<void(std::filesystem::path)> accept, std::Vector<GtkDrive> drives)
+  // drives: GtkDrives::measureAll's, measured off the UI thread and named. other: the other panel's directory,
+  // empty when it is not a local one.
+  GtkDriveChooser(GtkWidget* anchor, const std::filesystem::path& current, const std::filesystem::path& other,
+                  std::Function<void(std::filesystem::path, bool)> accept, std::Vector<GtkDrive> drives)
     : accept(std::move(accept))
     , drives(std::move(drives))
   {
-    this.dialog = gtk_window_new();
-    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
-    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
-    gtk_window_set_title((GtkWindow*)this.dialog, side == Side::Left ? "Left panel: drive" : "Right panel: drive");
-    gtk_window_set_default_size((GtkWindow*)this.dialog, 560, -1);
-    GtkWidget* list = gtk_list_box_new();
-    gtk_widget_add_css_class(list, "kc-dialog");
-    std::filesystem::path mount = GtkDrives::mountOf(current);
-    GtkListBoxRow* selected = nullptr;
+    std::Vector<std::filesystem::path> roots;
     for (const GtkDrive& drive : this.drives)
+      roots.push_back(drive.root);
+    std::Optional<usize> mine = DriveRoots::containing(roots, current);
+    if (!other.empty())
+      this.otherDrive = DriveRoots::containing(roots, other);
+    this.popover = gtk_popover_new();
+    gtk_popover_set_position((GtkPopover*)this.popover, GTK_POS_BOTTOM);
+    gtk_popover_set_has_arrow((GtkPopover*)this.popover, 0);
+    gtk_widget_set_parent(this.popover, anchor);
+    GtkWidget* list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "kc-drives");
+    GtkListBoxRow* selected = nullptr;
+    for (usize i = 0; i < this.drives.size(); ++i)
     {
+      const GtkDrive& drive = this.drives[i];
       std::String root = drive.root.string();
       std::String text = std::toString(Format::freeSpace(drive.name, drive.available, drive.capacity), "    ", root);
+      if (this.otherDrive && *this.otherDrive == i)
+        text << "    (" << other.string() << ")";
       GtkWidget* label = gtk_label_new(text.c_str());
       gtk_label_set_xalign((GtkLabel*)label, 0);
       gtk_list_box_append((GtkListBox*)list, label);
-      if (!selected || drive.root == mount)
-        selected = gtk_list_box_get_row_at_index((GtkListBox*)list, i32(&drive - this.drives.data()));
+      if (!selected || (mine && *mine == i))
+        selected = gtk_list_box_get_row_at_index((GtkListBox*)list, i32(i));
     }
-    gtk_window_set_child((GtkWindow*)this.dialog, list);
+    gtk_popover_set_child((GtkPopover*)this.popover, list);
     gtkConnect(list, "row-activated", (GCallback)gtkDriveChosen, &this);
-    gtkConnect(this.dialog, "destroy", (GCallback)gtkDriveChooserDestroyed, &this);
-    GtkEventController* shortcuts = gtk_shortcut_controller_new();
-    gtk_shortcut_controller_add_shortcut((GtkShortcutController*)shortcuts,
-                                         gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, (GdkModifierType)0),
-                                                          gtk_named_action_new("window.close")));
-    gtk_widget_add_controller(this.dialog, shortcuts);
-    gtk_window_present((GtkWindow*)this.dialog);
+    gtkConnect(this.popover, "closed", (GCallback)gtkDriveChooserClosed, &this);
+    gtk_popover_popup((GtkPopover*)this.popover);
     if (selected)
     {
       gtk_list_box_select_row((GtkListBox*)list, selected);
@@ -51,16 +56,26 @@ public:
   {
     if (index < 0 || usize(index) >= this.drives.size())
       return;
-    std::filesystem::path root = this.drives[usize(index)].root;
-    std::Function<void(std::filesystem::path)> callback = this.accept;
-    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
-    callback(root);
+    this.picked = usize(index);
+    gtk_popover_popdown((GtkPopover*)this.popover); // closed() follows
   }
 
-  void destroyed() { delete &this; }
+  // The popover is closed (a pick, Escape, a click elsewhere): it goes once GTK is done with its signal, then
+  // the pick is handed on.
+  void closed() { g_idle_add(gtkDriveChooserGone, &this); }
+
+  void gone()
+  {
+    gtk_widget_unparent(this.popover);
+    if (this.picked)
+      this.accept(this.drives[*this.picked].root, this.otherDrive && *this.otherDrive == *this.picked);
+    delete &this;
+  }
 
 private:
-  std::Function<void(std::filesystem::path)> accept;
+  std::Function<void(std::filesystem::path, bool)> accept;
   std::Vector<GtkDrive> drives;
-  GtkWidget* dialog = nullptr;
+  std::Optional<usize> otherDrive; // the drive the other panel is on
+  std::Optional<usize> picked;
+  GtkWidget* popover = nullptr;
 };

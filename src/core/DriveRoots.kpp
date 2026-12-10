@@ -1,0 +1,25 @@
+// Which of the drive list's roots (Alt+F1, Alt+F2: "/", home, USB sticks, shares) a directory is on: the
+// longest root that is the directory or above it.
+namespace DriveRoots
+{
+  std::Optional<usize> containing(const std::Vector<std::filesystem::path>& roots, const std::filesystem::path& directory)
+  {
+    std::Optional<usize> best;
+    usize bestDepth = 0;
+    std::filesystem::path normal = directory.lexically_normal();
+    for (usize i = 0; i < roots.size(); ++i)
+    {
+      std::filesystem::path root = roots[i].lexically_normal();
+      std::filesystem::path inside = normal.lexically_relative(root);
+      if (inside.empty() || *inside.begin() == "..")
+        continue;
+      usize depth = usize(std::distance(root.begin(), root.end()));
+      if (!best || depth > bestDepth)
+      {
+        best = i;
+        bestDepth = depth;
+      }
+    }
+    return best;
+  }
+}

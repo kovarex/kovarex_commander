@@ -407,13 +407,17 @@ private:
     });
   }
 
-  // Alt+F1, Alt+F2: the panel goes to the drive picked, and gets the focus.
+  // Alt+F1, Alt+F2: the panel goes to the drive picked, and gets the focus. The drive the other panel is on
+  // opens the other panel's directory, as in Total Commander: a quick way to put both on the same directory.
   void chooseDrive(Side side)
   {
-    this.window.chooseDrive(side, [&this, side](std::filesystem::path root)
+    this.window.chooseDrive(side, [&this, side](std::filesystem::path root, bool otherPanelsDrive)
     {
       this.focus(side);
       Panel& panel = this.commander.panel(side);
+      const Panel& other = this.commander.panel(side.other());
+      if (otherPanelsDrive && other.isLocal())
+        root = other.getDirectory();
       if (!panel.goTo(root))
         return this.window.showMessage(panel.error());
       this.window.showPanel(side);

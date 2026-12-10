@@ -117,4 +117,10 @@ extern "C" void gtkDriveChosen(GtkListBox*, GtkListBoxRow* row, gpointer chooser
   ((GtkDriveChooser*)chooser)->chosen(gtk_list_box_row_get_index(row));
 }
 
-extern "C" void gtkDriveChooserDestroyed(GtkWidget*, gpointer chooser) { ((GtkDriveChooser*)chooser)->destroyed(); }
+extern "C" void gtkDriveChooserClosed(GtkPopover*, gpointer chooser) { ((GtkDriveChooser*)chooser)->closed(); }
+
+extern "C" gboolean gtkDriveChooserGone(gpointer chooser)
+{
+  ((GtkDriveChooser*)chooser)->gone();
+  return 0;
+}
