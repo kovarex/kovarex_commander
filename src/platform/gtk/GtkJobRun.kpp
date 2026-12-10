@@ -1,7 +1,9 @@
 requires config::platform == Platform::Linux;
 
 // A file job on its worker thread. The UI thread looks at it every 50 ms; a job still running after 300 ms
-// gets a progress window (the name being worked on, the bytes done, Cancel), so a small copy flashes nothing.
+// gets a progress window (the name being worked on, the bytes done, Background, Cancel), so a small copy
+// flashes nothing. The window is modal until Background (Total Commander's) makes it a window of its own
+// beside the commander, whose panels are the user's again; a queued job's window is that from the start.
 // When the job is finished, the thread is joined, finished runs and this deletes itself.
 class GtkJobRun
 {
@@ -37,6 +39,22 @@ public:
     if (this.dialog)
       this.update();
     return true;
+  }
+
+  // Background: the window stops holding the commander; the controller lets the user work on.
+  void toBackground()
+  {
+    if (this.job->background.load())
+      return;
+    this.job->background.store(true);
+    if (this.dialog)
+    {
+      gtk_window_set_modal((GtkWindow*)this.dialog, 0);
+      gtk_widget_set_visible(this.backgroundButton, 0);
+      this.showTitle();
+    }
+    if (this.job->movedToBackground)
+      this.job->movedToBackground();
   }
 
   void cancel()
@@ -78,14 +96,23 @@ private:
     gtk_label_set_text((GtkLabel*)this.info, text.c_str());
   }
 
-  void showDialog()
+  void showTitle()
   {
     const char* titles[4] = {"Copying", "Moving", "Moving to the trash", "Deleting"};
+    std::String title(titles[usize(this.job->kind)]);
+    if (this.job->background.load())
+      title << " (background)";
+    gtk_window_set_title((GtkWindow*)this.dialog, title.c_str());
+  }
+
+  void showDialog()
+  {
+    bool background = this.job->background.load();
     this.dialog = gtk_window_new();
     gtk_window_set_transient_for((GtkWindow*)this.dialog, this.parent);
-    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_modal((GtkWindow*)this.dialog, background ? 0 : 1);
     gtk_window_set_deletable((GtkWindow*)this.dialog, 0);
-    gtk_window_set_title((GtkWindow*)this.dialog, titles[usize(this.job->kind)]);
+    this.showTitle();
     gtk_window_set_default_size((GtkWindow*)this.dialog, 480, -1);
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(box, "kc-dialog");
@@ -96,14 +123,21 @@ private:
     this.bar = gtk_progress_bar_new();
     this.info = gtk_label_new(nullptr);
     gtk_label_set_xalign((GtkLabel*)this.info, 0);
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    this.backgroundButton = gtk_button_new_with_label("Background");
+    gtk_widget_set_tooltip_text(this.backgroundButton, "Let it run on while you work in the panels");
+    gtk_widget_set_visible(this.backgroundButton, background ? 0 : 1);
+    gtkConnect(this.backgroundButton, "clicked", (GCallback)gtkJobRunBackground, &this);
     GtkWidget* cancel = gtk_button_new_with_label("Cancel");
-    gtk_widget_set_halign(cancel, GTK_ALIGN_END);
     gtkConnect(cancel, "clicked", (GCallback)gtkJobRunCancel, &this);
+    gtk_box_append((GtkBox*)buttons, this.backgroundButton);
+    gtk_box_append((GtkBox*)buttons, cancel);
     gtk_box_append((GtkBox*)box, this.label);
     gtk_box_append((GtkBox*)box, this.fileBar);
     gtk_box_append((GtkBox*)box, this.bar);
     gtk_box_append((GtkBox*)box, this.info);
-    gtk_box_append((GtkBox*)box, cancel);
+    gtk_box_append((GtkBox*)box, buttons);
     gtk_window_set_child((GtkWindow*)this.dialog, box);
     // The window may go before the job ends (the main window closed): then the pointer is null, never stale.
     g_object_add_weak_pointer((GObject*)this.dialog, (gpointer*)&this.dialog);
@@ -120,6 +154,7 @@ private:
   GtkWidget* fileBar = nullptr; // the file being copied
   GtkWidget* bar = nullptr;     // the whole job
   GtkWidget* info = nullptr;    // bytes, files, speed, time left
+  GtkWidget* backgroundButton = nullptr;
 };
 
 // The desktop's trash (GIO: ~/.local/share/Trash, or a disk's own .Trash-UID): called on the worker thread.

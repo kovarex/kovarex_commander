@@ -94,6 +94,12 @@ public:
     new GtkTextRequest((GtkWindow*)this.window, title, initial, std::move(accept));
   }
 
+  virtual void askTarget(std::StringView title, std::StringView initial, std::Function<void(std::String, bool)> accept) override
+  {
+    new GtkTextRequest((GtkWindow*)this.window, title, initial, [accept](std::String text) { accept(std::move(text), false); },
+                       false, [accept](std::String text) { accept(std::move(text), true); });
+  }
+
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) override
   {
     new GtkTextRequest((GtkWindow*)this.window, title, "", std::move(accept), true);
@@ -118,7 +124,15 @@ public:
 
   virtual void chooseDrive(Side side, std::Function<void(std::filesystem::path)> chosen) override
   {
-    new GtkDriveChooser((GtkWindow*)this.window, side, this.commander.panel(side).getDirectory(), std::move(chosen));
+    // Free space asks every drive, a network share that does not answer too: off the UI thread.
+    std::SharedPtr<std::Vector<GtkDrive>> drives = std::makeShared<std::Vector<GtkDrive>>();
+    std::filesystem::path current = this.commander.panel(side).getDirectory();
+    GtkWindow* parent = (GtkWindow*)this.window;
+    this.runInBackground([drives]() { *drives = GtkDrives::measureAll(); }, [drives, parent, side, current, chosen]()
+    {
+      GtkDrives::name(*drives);
+      new GtkDriveChooser(parent, side, current, chosen, std::move(*drives));
+    });
   }
 
   // Once the first listing is shown: the drive lines again every 5 seconds (free space changes) and when GIO

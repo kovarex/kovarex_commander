@@ -48,10 +48,16 @@ extern "C" void gtkThemeChanged(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent
 }
 
 extern "C" void gtkTextRequestAccept(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->accepted(); }
+extern "C" void gtkTextRequestQueue(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->queued(); }
+extern "C" gboolean gtkTextRequestKey(GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer request)
+{
+  return ((GtkTextRequest*)request)->keyPressed(key) ? 1 : 0;
+}
 extern "C" void gtkTextRequestCancel(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->cancelled(); }
 extern "C" void gtkTextRequestDestroyed(GtkWidget*, gpointer request) { ((GtkTextRequest*)request)->destroyed(); }
 extern "C" gboolean gtkJobRunPoll(gpointer run) { return ((GtkJobRun*)run)->poll() ? 1 : 0; }
 extern "C" void gtkJobRunCancel(GtkWidget*, gpointer run) { ((GtkJobRun*)run)->cancel(); }
+extern "C" void gtkJobRunBackground(GtkWidget*, gpointer run) { ((GtkJobRun*)run)->toBackground(); }
 
 // A choice of a GtkAlertDialog: the index of the button, or Cancel (the last) and a dismissed dialog.
 extern "C" void gtkChoiceAnswered(GObject* dialog, GAsyncResult* result, gpointer request)

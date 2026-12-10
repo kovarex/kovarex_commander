@@ -24,6 +24,13 @@ public:
       accept(this.answer.empty() ? std::String(initial) : this.answer);
   }
 
+  virtual void askTarget(std::StringView title, std::StringView initial, std::Function<void(std::String, bool)> accept) override
+  {
+    this.calls.push_back(std::toString("ask ", title, " ", initial));
+    if (!this.cancel)
+      accept(this.answer.empty() ? std::String(initial) : this.answer, this.queue);
+  }
+
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) override
   {
     this.calls.push_back(std::toString("secret ", title));
@@ -60,10 +67,52 @@ public:
   std::Vector<std::String> calls;
   bool closed = false;
   std::String answer;
+  bool queue = false; // askTarget answers with F2 Queue
   std::String secret; // what askSecret answers
   usize choice = 0;
   std::filesystem::path drive; // what chooseDrive picks
   bool cancel = false;
+};
+
+// Work that RecordingWindow does at once waits here until the test runs it: a listing off the UI thread
+// that is still running.
+test class DeferringWindow : public RecordingWindow
+{
+public:
+  virtual void runInBackground(std::Function<void()> work, std::Function<void()> done) override
+  {
+    this.pending.push_back([work, done]()
+    {
+      work();
+      done();
+    });
+  }
+
+  void runPending()
+  {
+    while (!this.pending.empty())
+    {
+      std::Function<void()> next = this.pending.front();
+      this.pending.erase(this.pending.begin());
+      next();
+    }
+  }
+
+  std::Vector<std::Function<void()>> pending;
+};
+
+// A job whose user presses Background as soon as it starts.
+test class BackgroundWindow : public RecordingWindow
+{
+public:
+  virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
+  {
+    job->background.store(true);
+    if (job->movedToBackground)
+      job->movedToBackground();
+    this.calls.push_back("background");
+    RecordingWindow::runJob(job, std::move(finished));
+  }
 };
 
 suite Controller
@@ -324,5 +373,69 @@ suite Controller
     controller.handleKey(Key::ToggleHidden);
     check(panel.getEntries().size() == 6);
     check(panel.selection().size() == 1);
+  }
+
+  // A directory changed on disk is listed off the UI thread: the panel stays as it was until the listing is
+  // done; changes meanwhile list it once more after it, and a listing of a directory left meanwhile is dropped.
+  test ChangedDirectoryListsOffTheUiThread : TemporaryTree
+  {
+    Commander commander(this.root, this.root / "Beta");
+    DeferringWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+    usize before = panel.getEntries().size();
+    TemporaryTree::write(this.root / "new.txt", "n");
+    controller.directoryChanged(Side::Left);
+    controller.directoryChanged(Side::Left);
+    controller.directoryChanged(Side::Left);
+    check(panel.getEntries().size() == before);
+    check(window.pending.size() == 1);
+    window.pending.front()();
+    window.pending.erase(window.pending.begin());
+    check(panel.getEntries().size() == before + 1);
+    check(window.pending.size() == 1); // the changes while it ran: one listing more
+    window.runPending();
+    check(window.pending.empty());
+    TemporaryTree::write(this.root / "newer.txt", "n");
+    controller.directoryChanged(Side::Left);
+    panel.load(this.root / "alpha");
+    window.runPending();
+    check(panel.getDirectory() == this.root / "alpha");
+    check(panel.getEntries().size() == 2);
+  }
+
+  // F2 Queue: queued copies run one after another, their sources unmarked when queued.
+  test QueuedCopiesRunInTurn : TemporaryTree
+  {
+    std::filesystem::create_directory(this.root / "Beta" / "other");
+    Commander commander(this.root, this.root / "Beta");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    window.queue = true;
+    commander.panel(Side::Left).moveCursorTo("zeta.txt");
+    controller.handleKey(Key::Insert);
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::exists(this.root / "Beta" / "zeta.txt"));
+    check(commander.panel(Side::Left).selection().empty());
+    check(window.calls.back() == "message copied 1 of 1");
+    window.answer = (this.root / "Beta" / "other").string();
+    commander.panel(Side::Left).moveCursorTo("banana.c");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::exists(this.root / "Beta" / "other" / "banana.c"));
+  }
+
+  // Background: the sources are unmarked when the job goes there, and marks made later stay when it ends.
+  test BackgroundJobLeavesThePanelsToTheUser : TemporaryTree
+  {
+    Commander commander(this.root, this.root / "Beta");
+    BackgroundWindow window;
+    CommanderController controller(commander, window);
+    commander.panel(Side::Left).moveCursorTo("zeta.txt");
+    controller.handleKey(Key::Insert);
+    controller.handleKey(Key::Copy);
+    check(std::find(window.calls.begin(), window.calls.end(), std::String("background")) != window.calls.end());
+    check(std::filesystem::exists(this.root / "Beta" / "zeta.txt"));
+    check(commander.panel(Side::Left).selection().empty());
+    check(commander.panel(Side::Right).getEntries().size() == 2);
   }
 }

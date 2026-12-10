@@ -78,9 +78,9 @@ suite Archives
     check(window.calls.back() == "open readme.md Default");
   }
 
-  static std::filesystem::path makeZip(const std::filesystem::path& root) { return writeArchive(root / "pack.zip", true); }
+  std::filesystem::path makeZip(const std::filesystem::path& root) { return writeArchive(root / "pack.zip", true); }
 
-  static std::filesystem::path writeArchive(const std::filesystem::path& file, bool zip)
+  std::filesystem::path writeArchive(const std::filesystem::path& file, bool zip)
   {
     archive* writer = archive_write_new();
     if (zip)
@@ -101,7 +101,7 @@ suite Archives
     return file;
   }
 
-  static void add(archive* writer, const char* name, std::StringView content, u32 permissions)
+  void add(archive* writer, const char* name, std::StringView content, u32 permissions)
   {
     archive_entry* item = archive_entry_new();
     archive_entry_set_pathname(item, name);

@@ -39,8 +39,7 @@ public:
         this.window.showRow(side, row);
         this.window.showCursor(side);
       case Key::Reload:
-        panel.reload();
-        this.window.showPanel(side);
+        this.refresh(side);
       case Key::Quit:
         this.window.close();
       case Key::View:
@@ -117,10 +116,52 @@ public:
   }
 
   // The directory of a panel changed on disk (the window watches both): it is listed again.
-  void directoryChanged(Side side)
+  void directoryChanged(Side side) { this.refresh(side); }
+
+  // A panel's directory listed again. A local one is listed off the UI thread: a copy keeps the target's disk
+  // busy and changes the directory many times a second, and a listing that waits for the disk on the UI
+  // thread makes the window stop answering ("application not responding"). One listing per panel at a time;
+  // a change while one runs lists once more after it. cursorTo: the entry the cursor goes to (a renamed one).
+  void refresh(Side side, std::String cursorTo = std::String())
   {
-    if (this.commander.panel(side).reload())
-      this.window.showPanel(side);
+    Panel& panel = this.commander.panel(side);
+    if (!panel.isLocal())
+    {
+      if (!panel.reload())
+        return;
+      if (!cursorTo.empty())
+        panel.moveCursorTo(cursorTo);
+      return this.window.showPanel(side);
+    }
+    PanelRefresh& state = this.refreshes[usize(side)];
+    if (!cursorTo.empty())
+      state.cursorTo = cursorTo;
+    if (state.running)
+    {
+      state.again = true;
+      return;
+    }
+    state.running = true;
+    std::filesystem::path directory = panel.getDirectory();
+    bool hidden = panel.showsHidden();
+    std::SharedPtr<PanelListing> listing = std::makeShared<PanelListing>();
+    this.window.runInBackground([directory, hidden, listing]() { *listing = Panel::list(directory, hidden); },
+                                [&this, side, listing]()
+    {
+      PanelRefresh& state = this.refreshes[usize(side)];
+      state.running = false;
+      Panel& panel = this.commander.panel(side);
+      if (panel.applyListing(std::move(*listing)))
+      {
+        if (!state.cursorTo.empty())
+          panel.moveCursorTo(state.cursorTo);
+        this.window.showPanel(side);
+      }
+      if (!state.again)
+        return state.cursorTo.clear();
+      state.again = false;
+      this.refresh(side);
+    });
   }
 
   // A click on a row of either panel: that panel gets the focus and the cursor goes to the row.
@@ -276,7 +317,7 @@ private:
     const std::SharedPtr<FileSystem>& archive = panel.getFileSystem();
     if (!archive)
       return this.window.openFile(file, mode);
-    if (this.jobRunning)
+    if (this.foregroundJob)
       return;
     std::filesystem::path temporary = std::filesystem::temp_directory_path() / "kovarex-commander" /
                                       archive->root().filename() / file.lexically_relative(archive->root());
@@ -286,10 +327,10 @@ private:
       return this.window.showMessage(std::toString(temporary.parent_path().string(), ": ", error.message()));
     std::Vector<std::filesystem::path> sources{file};
     std::SharedPtr<FileJob> job = std::makeShared<FileJob>(JobKind::Copy, sources, temporary, ConflictPolicy::Overwrite, archive);
-    this.jobRunning = true;
+    this.foregroundJob = true;
     this.window.runJob(job, [&this, job, temporary, mode]()
     {
-      this.jobRunning = false;
+      this.foregroundJob = false;
       std::String failure = job->error();
       if (!failure.empty())
         return this.window.showMessage(failure);
@@ -395,13 +436,13 @@ private:
   void transfer(JobKind kind)
   {
     std::Vector<std::filesystem::path> sources = this.sources();
-    if (sources.empty() || this.jobRunning || (kind == JobKind::Move && this.readOnly()))
+    if (sources.empty() || this.foregroundJob || (kind == JobKind::Move && this.readOnly()))
       return;
     std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Move ", This::describe(sources), " to:");
     std::String initial = this.commander.otherPanel().getDirectory().string();
     std::filesystem::path base = this.commander.activePanel().getDirectory();
     std::SharedPtr<FileSystem> from = this.commander.activePanel().getFileSystem();
-    this.window.askText(title, initial, [&this, kind, sources, base, from](std::String target)
+    this.window.askTarget(title, initial, [&this, kind, sources, base, from](std::String target, bool queue)
     {
       std::filesystem::path to(target);
       if (!to.is_absolute())
@@ -409,7 +450,7 @@ private:
       std::SharedPtr<FileSystem> into = this.placeOf(to.lexically_normal());
       if (into && into == from)
         return this.window.showMessage(std::toString("Copies within ", into->title(std::filesystem::path()), " come later"));
-      this.start(std::makeShared<FileJob>(kind, sources, to, ConflictPolicy::Overwrite, from, into));
+      this.start(std::makeShared<FileJob>(kind, sources, to, ConflictPolicy::Overwrite, from, into), queue);
     });
   }
 
@@ -417,7 +458,7 @@ private:
   {
     const Panel& panel = this.commander.activePanel();
     const FileEntry* entry = panel.current();
-    if (!entry || entry->isParentLink() || this.jobRunning || this.readOnly())
+    if (!entry || entry->isParentLink() || this.foregroundJob || this.readOnly())
       return;
     std::filesystem::path source = panel.getDirectory() / entry->name;
     this.window.askText("Rename to:", entry->name, [&this, source](std::String name)
@@ -459,7 +500,7 @@ private:
   void remove(JobKind kind)
   {
     std::Vector<std::filesystem::path> sources = this.sources();
-    if (sources.empty() || this.jobRunning || this.readOnly())
+    if (sources.empty() || this.foregroundJob || this.readOnly())
       return;
     std::String question = std::toString(kind == JobKind::Trash ? "Move " : "Delete ", This::describe(sources),
                                          kind == JobKind::Trash ? " to the trash?" : " for good? This cannot be undone.");
@@ -470,43 +511,97 @@ private:
     });
   }
 
-  // Asks what to do with targets that exist, then runs the job.
-  void start(std::SharedPtr<FileJob> job)
+  // Asks what to do with targets that exist, then runs the job, or queues it (F2 in the target's question).
+  void start(std::SharedPtr<FileJob> job, bool queue = false)
   {
     std::String problem = job->problem();
     if (!problem.empty())
       return this.window.showMessage(problem);
     std::Vector<std::filesystem::path> conflicts = job->conflicts();
     if (conflicts.empty())
-      return this.run(job);
+      return queue ? this.enqueue(job) : this.run(job);
     std::String question = conflicts.size() == 1 ? std::toString(conflicts[0].filename().string(), " exists already.")
                                                  : std::toString(conflicts.size(), " targets exist already.");
-    this.window.askChoice(question, std::Vector<std::String>{"Overwrite", "Skip"}, [&this, job](usize choice)
+    this.window.askChoice(question, std::Vector<std::String>{"Overwrite", "Skip"}, [&this, job, queue](usize choice)
     {
       job->policy = choice == 0 ? ConflictPolicy::Overwrite : ConflictPolicy::Skip;
-      this.run(job);
+      queue ? this.enqueue(job) : this.run(job);
     });
   }
 
+  // A job with its progress window over the commander, until its Background button lets the user work on in
+  // the panels while it runs (Total Commander's Background): then another job can start beside it.
   void run(std::SharedPtr<FileJob> job)
   {
-    this.jobRunning = true;
-    this.window.runJob(job, [&this, job]() { this.finished(*job); });
+    this.foregroundJob = true;
+    job->movedToBackground = [&this, job]()
+    {
+      this.foregroundJob = false;
+      this.unmarkSources(*job);
+    };
+    this.window.runJob(job, [&this, job]()
+    {
+      if (!job->background.load())
+        this.foregroundJob = false;
+      this.finished(*job);
+    });
   }
 
-  // Both panels show the result; a renamed entry keeps the cursor.
-  void finished(FileJob& job)
+  // F2 Queue: the job waits for the jobs queued before it, then runs in the background, one queued job at a
+  // time (Total Commander's background transfer queue). Its sources are unmarked at once: the panels are the
+  // user's again.
+  void enqueue(std::SharedPtr<FileJob> job)
   {
-    this.jobRunning = false;
+    job->background.store(true);
+    this.unmarkSources(*job);
+    this.queued.push_back(job);
+    if (this.queueRunning)
+      return this.window.showMessage(std::toString("queued, ", this.queued.size(), " waiting"));
+    this.nextQueued();
+  }
+
+  void nextQueued()
+  {
+    if (this.queued.empty())
+    {
+      this.queueRunning = false;
+      return;
+    }
+    std::SharedPtr<FileJob> job = this.queued.front();
+    this.queued.pop_front();
+    this.queueRunning = true;
+    this.window.runJob(job, [&this, job]()
+    {
+      this.finished(*job);
+      this.nextQueued();
+    });
+  }
+
+  // The marked entries a job took are unmarked, where the panel still shows them.
+  void unmarkSources(const FileJob& job)
+  {
     for (Side side : Side::values)
     {
       Panel& panel = this.commander.panel(side);
-      if (!job.sources.empty() && job.sources[0].parent_path() == panel.getDirectory())
+      if (!job.sources.empty() && job.sources[0].parent_path() == panel.getDirectory() && !panel.selection().empty())
+      {
+        panel.clearSelection();
+        this.window.showPanel(side);
+      }
+    }
+  }
+
+  // Both panels show the result (listed off the UI thread); a renamed entry keeps the cursor. A job that ran in
+  // the background had its sources unmarked when it went there: the marks now are the user's.
+  void finished(FileJob& job)
+  {
+    for (Side side : Side::values)
+    {
+      Panel& panel = this.commander.panel(side);
+      if (!job.background.load() && !job.sources.empty() && job.sources[0].parent_path() == panel.getDirectory())
         panel.clearSelection(); // the sources were the marked entries
-      panel.reload();
-      if (job.kind == JobKind::Move && job.sources.size() == 1 && job.target.parent_path() == panel.getDirectory())
-        panel.moveCursorTo(job.target.filename().string());
-      this.window.showPanel(side);
+      bool renamed = job.kind == JobKind::Move && job.sources.size() == 1 && job.target.parent_path() == panel.getDirectory();
+      this.refresh(side, renamed ? job.target.filename().string() : std::String());
     }
     std::String error = job.error();
     if (!error.empty())
@@ -552,7 +647,19 @@ private:
 
   Commander& commander;
   CommanderWindow& window;
-  bool jobRunning = false; // one file job at a time
+  bool foregroundJob = false; // a job whose progress window is over the panels: one at a time
+  std::Deque<std::SharedPtr<FileJob>> queued; // F2 Queue's jobs not started yet
+  bool queueRunning = false;                  // one of them runs
+  PanelRefresh refreshes[2];                  // by Side
   std::String lastServer;  // Ctrl+F's last address, without its password
   std::String search;      // the quick search's text; empty when none is open
+};
+
+// A panel's listing off the UI thread (CommanderController::refresh): one at a time, and once more if the
+// directory changed while it ran.
+struct PanelRefresh
+{
+  bool running = false;
+  bool again = false;
+  std::String cursorTo; // the entry the cursor goes to once listed (a renamed one)
 };

@@ -168,6 +168,9 @@ public:
   std::Function<void()> afterChunk;   // called on the worker after each chunk of a local copy (tests)
   std::Atomic<bool> cancelRequested = false; // checked between files
   std::Atomic<bool> finished = false;
+  // The job runs in the background (its Background button, or F2 Queue): the user works on in the panels.
+  std::Atomic<bool> background = false;
+  std::Function<void()> movedToBackground; // the UI thread's, called when the Background button is pressed
   std::Atomic<u64> skippedItems = 0; // files a server's store left as they were (the Skip policy)
   const std::SharedPtr<FileSystem> from; // where the sources are when not local (only a copy out)
   const std::SharedPtr<FileSystem> into; // where the target is when not local

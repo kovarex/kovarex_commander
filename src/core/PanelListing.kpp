@@ -1,0 +1,7 @@
+// A local directory's entries, listed off the UI thread (Panel::list) for a panel to take (Panel::applyListing).
+struct PanelListing
+{
+  std::filesystem::path directory;
+  std::Vector<FileEntry> entries; // without ".."
+  std::String error;              // why the directory did not list; empty when it did
+};

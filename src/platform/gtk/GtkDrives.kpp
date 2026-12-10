@@ -2,7 +2,9 @@ requires config::platform == Platform::Linux;
 
 // The places a panel's directory can be on, for the line above it and the drive chooser (Alt+F1, Alt+F2):
 // the mounts of /proc/self/mountinfo, named by GIO where the desktop knows them (a USB stick's label under
-// /run/media/USER), and their free space.
+// /run/media/USER), and their free space. Free space asks the disk (statfs), which a busy disk (a copy onto
+// it), a sleeping one or a network share that does not answer can take seconds over: measure and measureAll
+// are for a worker thread. Naming asks only GIO's volume monitor, which lives on the UI thread.
 struct GtkDrive
 {
   std::String name; // "USB DISK", "/", "nas"
@@ -32,30 +34,37 @@ namespace GtkDrives
     return best;
   }
 
-  // The desktop's name for the mount a directory is on (a stick's label), else its mount point.
-  std::String nameOf(const std::filesystem::path& directory)
+  // The desktop's name for a mount point (a stick's label), else the mount point itself: UI thread only, and
+  // no disk is asked (GIO's mounts are compared by their root's path).
+  std::String nameOf(const std::filesystem::path& point)
   {
-    std::filesystem::path point = GtkDrives::mountOf(directory);
     std::String text = point.string();
-    GFile* file = g_file_new_for_path(text.c_str());
-    GMount* mount = g_file_find_enclosing_mount(file, nullptr, nullptr);
-    g_object_unref(file);
-    if (mount)
+    std::String result = text;
+    GList* mounts = g_volume_monitor_get_mounts(g_volume_monitor_get());
+    for (GList* item = mounts; item; item = item->next)
     {
-      char* name = g_mount_get_name(mount);
-      std::String result(name ? name : text.c_str());
-      g_free(name);
-      g_object_unref(mount);
-      return result;
+      GMount* mount = (GMount*)item->data;
+      GFile* root = g_mount_get_root(mount);
+      char* path = g_file_get_path(root);
+      if (path && text == path)
+      {
+        char* name = g_mount_get_name(mount);
+        if (name)
+          result = name;
+        g_free(name);
+      }
+      g_free(path);
+      g_object_unref(root);
     }
-    return text;
+    g_list_free_full(mounts, g_object_unref);
+    return result;
   }
 
-  GtkDrive driveOf(const std::filesystem::path& directory)
+  // The drive a directory is on, its mount point and free space, without its name: any thread.
+  GtkDrive measure(const std::filesystem::path& directory)
   {
     GtkDrive drive;
     drive.root = GtkDrives::mountOf(directory);
-    drive.name = GtkDrives::nameOf(directory);
     std::ErrorCode error;
     std::filesystem::space_info space = std::filesystem::space(directory, error);
     if (!error)
@@ -67,8 +76,8 @@ namespace GtkDrives
   }
 
   // What the chooser lists: the root, home, then removable, network and other mounted drives (no system
-  // mounts: /proc, /sys, /boot, snapshots and the like).
-  std::Vector<GtkDrive> all()
+  // mounts: /proc, /sys, /boot, snapshots and the like). Any thread; home is named, the rest by name().
+  std::Vector<GtkDrive> measureAll()
   {
     std::Vector<std::filesystem::path> roots;
     roots.push_back(std::filesystem::path("/"));
@@ -80,13 +89,21 @@ namespace GtkDrives
     std::Vector<GtkDrive> drives;
     for (const std::filesystem::path& root : roots)
     {
-      GtkDrive drive = GtkDrives::driveOf(root);
+      GtkDrive drive = GtkDrives::measure(root);
       drive.root = root;
       if (root.string() == g_get_home_dir())
         drive.name = "home";
       drives.push_back(std::move(drive));
     }
     return drives;
+  }
+
+  // The drives measureAll found named, on the UI thread.
+  void name(std::Vector<GtkDrive>& drives)
+  {
+    for (GtkDrive& drive : drives)
+      if (drive.name.empty())
+        drive.name = GtkDrives::nameOf(drive.root);
   }
 
   // /proc/self/mountinfo's mount points (the fifth field, "\040" for a space); userOnly: the ones a person

@@ -1,14 +1,16 @@
 requires config::platform == Platform::Linux;
 
 // A small modal window asking for a line of text (F5's target, a new name, a new folder): the text, OK and
-// Cancel. Enter accepts, Escape cancels. It deletes itself when closed.
+// Cancel, and for F5's and F6's target F2 Queue, as in Total Commander. Enter accepts, Escape cancels. It
+// deletes itself when closed.
 class GtkTextRequest
 {
 public:
-  // secret: a password, its characters not shown.
+  // secret: a password, its characters not shown. queue: what F2 Queue does with the text; none, no such button.
   GtkTextRequest(GtkWindow* parent, std::StringView title, std::StringView initial, std::Function<void(std::String)> accept,
-                 bool secret = false)
+                 bool secret = false, std::Function<void(std::String)> queue = std::Function<void(std::String)>())
     : accept(std::move(accept))
+    , queue(std::move(queue))
   {
     std::String titleText(title);
     std::String initialText(initial);
@@ -36,6 +38,17 @@ public:
     GtkWidget* ok = gtk_button_new_with_label("OK");
     gtk_widget_add_css_class(ok, "suggested-action");
     gtk_box_append((GtkBox*)buttons, cancel);
+    if (this.queue)
+    {
+      GtkWidget* queueButton = gtk_button_new_with_label("F2 Queue");
+      gtk_widget_set_tooltip_text(queueButton, "Run it in the background after the jobs queued before it");
+      gtkConnect(queueButton, "clicked", (GCallback)gtkTextRequestQueue, &this);
+      gtk_box_append((GtkBox*)buttons, queueButton);
+      GtkEventController* keys = gtk_event_controller_key_new();
+      gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+      gtkConnect(keys, "key-pressed", (GCallback)gtkTextRequestKey, &this);
+      gtk_widget_add_controller(this.dialog, keys);
+    }
     gtk_box_append((GtkBox*)buttons, ok);
     gtk_box_append((GtkBox*)box, buttons);
     gtk_window_set_child((GtkWindow*)this.dialog, box);
@@ -63,11 +76,29 @@ public:
     callback(text);
   }
 
+  void queued()
+  {
+    std::String text(gtk_editable_get_text((GtkEditable*)this.entry));
+    std::Function<void(std::String)> callback = this.queue;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(text);
+  }
+
+  // F2 queues, as the button does.
+  bool keyPressed(u32 keyValue)
+  {
+    if (keyValue != GDK_KEY_F2)
+      return false;
+    this.queued();
+    return true;
+  }
+
   void cancelled() { gtk_window_destroy((GtkWindow*)this.dialog); }
   void destroyed() { delete &this; }
 
 private:
   std::Function<void(std::String)> accept;
+  std::Function<void(std::String)> queue;
   GtkWidget* dialog = nullptr;
   GtkWidget* entry = nullptr;
 };

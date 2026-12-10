@@ -96,11 +96,35 @@ public:
         text = std::toString("[", place->title(std::filesystem::path()), "]");
     }
     else
-    {
-      GtkDrive drive = GtkDrives::driveOf(panel.getDirectory());
-      text = Format::freeSpace(drive.name, drive.available, drive.capacity);
-    }
+      return this.measureDrive(panel.getDirectory());
     gtk_label_set_text((GtkLabel*)this.driveLabel, text.c_str());
+  }
+
+  // A local drive's free space, asked off the UI thread (a disk a copy keeps busy answers slowly); shown if
+  // the panel is still there. One question at a time; asked again after it if wanted meanwhile.
+  void measureDrive(const std::filesystem::path& directory)
+  {
+    if (this.driveMeasuring)
+    {
+      this.driveAgain = true;
+      return;
+    }
+    this.driveMeasuring = true;
+    std::SharedPtr<GtkDrive> drive = std::makeShared<GtkDrive>();
+    this.owner.runInBackground([drive, directory]() { *drive = GtkDrives::measure(directory); }, [&this, drive, directory]()
+    {
+      this.driveMeasuring = false;
+      const Panel& panel = this.panel();
+      if (panel.isLocal() && panel.getDirectory() == directory)
+      {
+        std::String text = Format::freeSpace(GtkDrives::nameOf(drive->root), drive->available, drive->capacity);
+        gtk_label_set_text((GtkLabel*)this.driveLabel, text.c_str());
+      }
+      if (!this.driveAgain)
+        return;
+      this.driveAgain = false;
+      this.showDrive();
+    });
   }
 
   // The line under the list: the marked entries' size and count against all of them.
@@ -321,6 +345,8 @@ private:
   GtkWidget* pathLabel = nullptr;
   GtkWidget* summaryLabel = nullptr;
   bool drivePending = false;
+  bool driveMeasuring = false; // a drive's free space is being asked off the UI thread
+  bool driveAgain = false;     // and is wanted again after it
   GtkWidget* view = nullptr;
   GtkStringList* rows = nullptr;
   GtkSingleSelection* selection = nullptr;

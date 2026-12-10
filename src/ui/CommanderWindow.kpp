@@ -15,6 +15,8 @@ public:
   virtual void showMessage(std::StringView text) = 0; // a line in the status bar until the next key
   // A question with a line of text to edit (a target path, a new name); accept is not called on cancel.
   virtual void askText(std::StringView title, std::StringView initial, std::Function<void(std::String)> accept) = 0;
+  // F5's and F6's target: the same, and also F2 Queue, which queues the job (accept's queue is true).
+  virtual void askTarget(std::StringView title, std::StringView initial, std::Function<void(std::String, bool)> accept) = 0;
   // The same for a password: what is typed is not shown.
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) = 0;
   // A question answered by one of the choices, the index of which goes to chosen; a cancel calls nothing.

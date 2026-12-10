@@ -6,10 +6,11 @@ requires config::platform == Platform::Linux;
 class GtkDriveChooser
 {
 public:
+  // drives: GtkDrives::measureAll's, measured off the UI thread and named.
   GtkDriveChooser(GtkWindow* parent, Side side, const std::filesystem::path& current,
-                  std::Function<void(std::filesystem::path)> accept)
+                  std::Function<void(std::filesystem::path)> accept, std::Vector<GtkDrive> drives)
     : accept(std::move(accept))
-    , drives(GtkDrives::all())
+    , drives(std::move(drives))
   {
     this.dialog = gtk_window_new();
     gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);

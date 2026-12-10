@@ -55,9 +55,7 @@ public:
             listed.push_back(std::move(entry));
       }
       else
-        for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(absolute))
-          if (this.showHidden || !item.path().filename().string().starts_with('.'))
-            listed.push_back(This::entryOf(item));
+        This::listLocal(absolute, this.showHidden, listed);
       if (absolute.has_relative_path() && !(place && !place->leadsOut() && absolute == place->root()))
       {
         FileEntry parent;
@@ -104,6 +102,53 @@ public:
     this.moveCursorTo(current);
     return true;
   }
+
+  // A local directory listed as reload() lists it, on any thread: it touches no panel, so a disk that is slow
+  // to answer (one a copy keeps busy, a USB stick, a network share) holds up only the thread that asks it.
+  // applyListing takes the result on the UI thread.
+  static PanelListing list(const std::filesystem::path& directory, bool showHidden)
+  {
+    PanelListing listing;
+    listing.directory = directory;
+    try
+    {
+      This::listLocal(directory, showHidden, listing.entries);
+    }
+    catch (const std::filesystem::filesystem_error& failure)
+    {
+      listing.error = failure.what();
+    }
+    return listing;
+  }
+
+  // What list() found, as reload() would show it: the cursor stays on its entry, the marks on theirs. Nothing
+  // changes (false) when the panel has gone elsewhere since, or the directory did not list.
+  bool applyListing(PanelListing listing)
+  {
+    if (this.mounted || listing.directory != this.directory || !listing.error.empty())
+      return false;
+    std::String current = this.entries.empty() ? std::String() : this.entries[this.cursor].name;
+    std::Vector<std::String> marked;
+    for (const FileEntry* entry : this.selection())
+      marked.push_back(entry->name);
+    if (this.directory.has_relative_path())
+    {
+      FileEntry parent;
+      parent.name = "..";
+      parent.isDirectory = true;
+      listing.entries.insert(listing.entries.begin(), std::move(parent));
+    }
+    this.entries = std::move(listing.entries);
+    for (FileEntry& entry : this.entries)
+      entry.selected = std::find(marked.begin(), marked.end(), entry.name) != marked.end();
+    this.errorText.clear();
+    this.cursor = 0;
+    this.sort();
+    this.moveCursorTo(current);
+    return true;
+  }
+
+  bool showsHidden() const { return this.showHidden; }
 
   // Alt+Left and Alt+Right: the directories this panel showed, as a browser's history.
   bool back() { return this.historyIndex > 0 && this.travel(this.historyIndex - 1); }
@@ -400,6 +445,14 @@ private:
       if (!path.has_relative_path())
         return std::SharedPtr<FileSystem>();
     }
+  }
+
+  // The entries of a local directory (no ".."); throws filesystem_error when it does not list.
+  static void listLocal(const std::filesystem::path& directory, bool showHidden, std::Vector<FileEntry>& listed)
+  {
+    for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(directory))
+      if (showHidden || !item.path().filename().string().starts_with('.'))
+        listed.push_back(This::entryOf(item));
   }
 
   // One entry, whatever it is: nothing asked of it may fail the listing. A broken link (a target that is gone,
