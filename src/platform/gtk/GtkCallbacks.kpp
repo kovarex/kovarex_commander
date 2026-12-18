@@ -21,6 +21,11 @@ extern "C" void gtkPanelSelected(GObject*, GParamSpec*, gpointer view) { ((GtkPa
 extern "C" void gtkPanelActivated(GtkColumnView*, guint row, gpointer view) { ((GtkPanelView*)view)->activated(row); }
 extern "C" void gtkPanelSorted(GtkSorter*, GtkSorterChange, gpointer view) { ((GtkPanelView*)view)->sorted(); }
 
+extern "C" GdkContentProvider* gtkPanelDragPrepare(GtkDragSource* source, gdouble x, gdouble y, gpointer view)
+{
+  return ((GtkPanelView*)view)->dragPrepare(source, x, y);
+}
+
 extern "C" void gtkPanelPressed(GtkGestureClick*, gint, gdouble, gdouble, gpointer view)
 {
   ((GtkPanelView*)view)->pressed();

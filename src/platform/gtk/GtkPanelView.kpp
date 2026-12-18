@@ -34,6 +34,11 @@ public:
     gtk_event_controller_set_propagation_phase((GtkEventController*)press, GTK_PHASE_CAPTURE);
     gtkConnect(press, "pressed", (GCallback)gtkPanelPressed, &this);
     gtk_widget_add_controller(this.view, (GtkEventController*)press);
+    // Rows drag out to other programs (a file manager, a browser, Claude) as files.
+    GtkDragSource* drag = gtk_drag_source_new();
+    gtk_drag_source_set_actions(drag, GDK_ACTION_COPY);
+    gtkConnect(drag, "prepare", (GCallback)gtkPanelDragPrepare, &this);
+    gtk_widget_add_controller(this.view, (GtkEventController*)drag);
 
     GtkWidget* scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child((GtkScrolledWindow*)scrolled, this.view);
@@ -197,6 +202,7 @@ public:
     if (!entry)
       return;
     GtkWidget* label = gtk_column_view_cell_get_child(cell);
+    This::tagRow(cell, label);
     // The row's height as GTK last laid it out, kept as a number: GTK recycles and frees cell widgets as the
     // list scrolls, so a pointer to one kept for later dangles (a crash on PageDown, 0.1.18).
     if (GtkWidget* row = gtk_widget_get_parent(label))
@@ -224,7 +230,44 @@ public:
   void bindIconCell(GtkColumnViewCell* cell)
   {
     if (const FileEntry* entry = this.entryOf(cell))
-      gtk_image_set_from_gicon((GtkImage*)gtk_column_view_cell_get_child(cell), GtkIcons::of(*entry));
+    {
+      GtkWidget* icon = gtk_column_view_cell_get_child(cell);
+      This::tagRow(cell, icon);
+      gtk_image_set_from_gicon((GtkImage*)icon, GtkIcons::of(*entry));
+    }
+  }
+
+  // A drag starts at (x, y) in the list: the files it carries (Panel::dragPaths of the row there) as a
+  // GdkFileList, which GTK offers as text/uri-list and, for sandboxed programs, through the file transfer
+  // portal. Nothing to drag (no row there, "..", an archive) gives no drag.
+  GdkContentProvider* dragPrepare(GtkDragSource* source, f64 x, f64 y)
+  {
+    std::Optional<usize> row = this.rowAt(x, y);
+    if (!row)
+      return nullptr;
+    std::Vector<std::filesystem::path> paths = this.panel().dragPaths(*row);
+    if (paths.empty())
+      return nullptr;
+    GSList* files = nullptr;
+    for (usize i = paths.size(); i-- > 0;)
+    {
+      std::String text = paths[i].string();
+      files = g_slist_prepend(files, g_file_new_for_path(text.c_str()));
+    }
+    GValue value = {};
+    g_value_init(&value, gdk_file_list_get_type());
+    g_value_take_boxed(&value, gdk_file_list_new_from_list(files));
+    g_slist_free_full(files, g_object_unref);
+    GdkContentProvider* content = gdk_content_provider_new_for_value(&value);
+    g_value_unset(&value);
+    // The icon under the pointer: the row's file type, as in the list.
+    GtkIconTheme* theme = gtk_icon_theme_get_for_display(gtk_widget_get_display(this.view));
+    GIcon* type = GtkIcons::of(this.panel().getEntries()[*row]);
+    i32 scale = gtk_widget_get_scale_factor(this.view);
+    GtkIconPaintable* icon = gtk_icon_theme_lookup_by_gicon(theme, type, 32, scale, GTK_TEXT_DIR_NONE, (GtkIconLookupFlags)0);
+    gtk_drag_source_set_icon(source, (GdkPaintable*)icon, 0, 0);
+    g_object_unref(icon);
+    return content;
   }
 
   // GTK moved the selection (a click on a row): the panel's cursor follows.
@@ -303,6 +346,26 @@ private:
     gtk_label_set_ellipsize((GtkLabel*)label, PANGO_ELLIPSIZE_END);
     gtk_widget_add_css_class(label, style);
     return label;
+  }
+
+  // A cell's widgets know their row (plus one, so that 0 is "none"), for finding the row under a point:
+  // GTK recycles them as the list scrolls, and each bind tags them again.
+  static void tagRow(GtkColumnViewCell* cell, GtkWidget* child)
+  {
+    gpointer row = (gpointer)(usize(gtk_column_view_cell_get_position(cell)) + 1);
+    g_object_set_data((GObject*)child, "kc-row", row);
+    if (GtkWidget* parent = gtk_widget_get_parent(child))
+      g_object_set_data((GObject*)parent, "kc-row", row);
+  }
+
+  // The row under (x, y) in the list: the widget there, or the nearest of its parents that is a tagged cell.
+  std::Optional<usize> rowAt(f64 x, f64 y) const
+  {
+    for (GtkWidget* widget = gtk_widget_pick(this.view, x, y, GTK_PICK_DEFAULT); widget && widget != this.view;
+         widget = gtk_widget_get_parent(widget))
+      if (usize row = usize(g_object_get_data((GObject*)widget, "kc-row")); row > 0)
+        return usize(row - 1);
+    return std::nullopt;
   }
 
   const FileEntry* entryOf(GtkColumnViewCell* cell) const

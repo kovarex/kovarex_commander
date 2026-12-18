@@ -157,6 +157,29 @@ suite PanelNavigation
     check(selected[0]->name == "alpha");
     check(selected[1]->name == "zeta.txt");
   }
+
+  test DragCarriesTheRowOrTheMarkedEntries : TemporaryTree
+  {
+    Panel panel(this.root);
+    check(panel.dragPaths(0).empty()); // ".."
+    check(panel.dragPaths(100).empty());
+    panel.moveCursorTo("zeta.txt");
+    usize zeta = panel.getCursor();
+    std::Vector<std::filesystem::path> one = panel.dragPaths(zeta);
+    require(one.size() == 1);
+    check(one[0] == this.root / "zeta.txt");
+    panel.toggleSelection();
+    panel.moveCursorTo("alpha");
+    panel.toggleSelection();
+    std::Vector<std::filesystem::path> marked = panel.dragPaths(zeta);
+    require(marked.size() == 2);
+    check(marked[0] == this.root / "alpha");
+    check(marked[1] == this.root / "zeta.txt");
+    panel.moveCursorTo("Apple.md");
+    std::Vector<std::filesystem::path> unmarked = panel.dragPaths(panel.getCursor()); // not marked: alone
+    require(unmarked.size() == 1);
+    check(unmarked[0] == this.root / "Apple.md");
+  }
 }
 
 suite Formatting

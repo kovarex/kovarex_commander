@@ -401,6 +401,24 @@ public:
     return result;
   }
 
+  // The files a drag out of the panel from this row carries to another program: every marked entry when
+  // the row is marked, else the row's entry alone (as in Total Commander). Nothing for "..", a row past
+  // the listing, or an archive or a server, whose entries are not files another program can open.
+  std::Vector<std::filesystem::path> dragPaths(usize row) const
+  {
+    std::Vector<std::filesystem::path> result;
+    if (!this.isLocal() || row >= this.entries.size() || this.entries[row].isParentLink())
+      return result;
+    if (!this.entries[row].selected)
+    {
+      result.push_back(this.directory / this.entries[row].name);
+      return result;
+    }
+    for (const FileEntry* entry : this.selection())
+      result.push_back(this.directory / entry->name);
+    return result;
+  }
+
   const FileEntry* current() const { return this.entries.empty() ? nullptr : &this.entries[this.cursor]; }
   const std::filesystem::path& getDirectory() const { return this.directory; }
   // The archive the directory is in; empty for a directory of the local file system.
