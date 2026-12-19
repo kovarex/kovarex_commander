@@ -1,7 +1,8 @@
 requires config::platform == Platform::Linux;
 
 // A file job on its worker thread. The UI thread looks at it every 50 ms; a job still running after 300 ms
-// gets a progress window (the name being worked on, the bytes done, Background, Cancel), so a small copy
+// gets a progress window laid out as Total Commander's (From, To, a bar for the file and one for the job,
+// bytes, files, speed and time; Background, Pause, Cancel), so a small copy
 // flashes nothing. The window is modal until Background (Total Commander's) makes it a window of its own
 // beside the commander, whose panels are the user's again; a queued job's window is that from the start.
 // When the job is finished, the thread is joined, finished runs and this deletes itself.
@@ -60,49 +61,142 @@ public:
   void cancel()
   {
     this.job->cancelRequested.store(true);
-    gtk_label_set_text((GtkLabel*)this.info, "Cancelling...");
+    if (this.dialog)
+      gtk_label_set_text((GtkLabel*)this.speed, "Cancelling...");
+  }
+
+  // Pause / Resume (Total Commander's): the worker holds after the chunk it is on; the clock of the speed and
+  // the time left stops with it.
+  void togglePause()
+  {
+    bool pause = !this.job->paused.load();
+    i64 now = g_get_monotonic_time();
+    if (pause)
+      this.pausedSince = now;
+    else
+      this.pausedTotal += now - this.pausedSince;
+    this.job->paused.store(pause);
+    gtk_button_set_label((GtkButton*)this.pauseButton, pause ? "Resume" : "Pause");
+    this.showTitle();
   }
 
 private:
-  // What the worker's atomics say, read on the UI thread: the file "from → to" and its bar, the job's bar,
-  // and "1.2 GB of 4.0 GB · file 3 of 10 · 180.0 MB/s · 0:17 left".
+  // What the worker's atomics say, read on the UI thread, laid out as Total Commander's copy window: From and
+  // To on lines of their own, a wide bar for the file and one for the whole job with their percentages on
+  // them, and under them the bytes and files done of all, the speed, the time spent and the time left.
   void update()
   {
     u64 total = this.job->totalBytes.load();
     u64 done = this.job->doneBytes.load();
     u64 fileTotal = this.job->fileBytes.load();
     u64 fileDone = this.job->fileDoneBytes.load();
-    gtk_label_set_text((GtkLabel*)this.label, this.job->current().c_str());
+    std::Pair<std::String, std::String> paths = this.job->currentPaths();
+    gtk_label_set_text((GtkLabel*)this.fromLabel, paths.first.c_str());
+    gtk_label_set_text((GtkLabel*)this.toLabel, paths.second.c_str());
+    bool copies = this.job->kind == JobKind::Copy || this.job->kind == JobKind::Move;
     f64 fileFraction = fileTotal > 0 ? std::min(f64(fileDone) / f64(fileTotal), 1.0) : 0.0;
-    gtk_progress_bar_set_fraction((GtkProgressBar*)this.fileBar, fileFraction);
+    This::showFraction(this.fileBar, this.filePercent, fileFraction);
+    f64 fraction = 0.0;
     if (total > 0)
-      gtk_progress_bar_set_fraction((GtkProgressBar*)this.bar, std::min(f64(done) / f64(total), 1.0));
+      fraction = std::min(f64(done) / f64(total), 1.0);
+    else if (u64 sources = this.job->sources.size(); !copies && sources > 0)
+      fraction = std::min(f64(this.job->doneItems.load()) / f64(sources), 1.0); // a delete: by its items
+    if (total > 0 || !copies)
+      This::showFraction(this.bar, this.percent, fraction);
     else
+    {
       gtk_progress_bar_pulse((GtkProgressBar*)this.bar);
+      gtk_label_set_text((GtkLabel*)this.percent, "");
+    }
+    if (u32 shown = u32(fraction * 100); shown != this.titlePercent)
+    {
+      this.titlePercent = shown;
+      this.showTitle();
+    }
+
+    std::String bytes = copies ? std::toString(Format::shortSize(done), " / ", Format::shortSize(total)) : std::String();
+    gtk_label_set_text((GtkLabel*)this.bytes, bytes.c_str());
+    std::String files;
+    if (u64 count = this.job->totalFiles.load(); count > 0)
+      files = std::toString("File ", std::min(this.job->filesStarted.load(), count), " of ", count);
+    else if (!copies)
+      files = std::toString("Item ", std::min(this.job->doneItems.load() + 1, u64(this.job->sources.size())), " of ",
+                            this.job->sources.size());
+    gtk_label_set_text((GtkLabel*)this.files, files.c_str());
     if (this.job->cancelRequested.load())
       return;
-    std::String text = std::toString(Format::shortSize(done), " of ", Format::shortSize(total));
-    u64 files = this.job->totalFiles.load();
-    if (files > 0)
-      text << "  ·  file " << std::toString(std::min(this.job->filesStarted.load(), files)) << " of " << std::toString(files);
-    f64 seconds = f64(g_get_monotonic_time() - this.started) / 1e6;
-    if (seconds > 0.5 && done > 0)
+    i64 now = this.job->paused.load() ? this.pausedSince : g_get_monotonic_time();
+    f64 seconds = f64(now - this.started - this.pausedTotal) / 1e6;
+    std::String speed;
+    std::String time = std::toString("Time: ", Format::duration(u64(std::max(seconds, 0.0))));
+    if (this.job->paused.load())
+      speed = "Paused";
+    else if (copies && seconds > 0.5 && done > 0)
     {
-      f64 speed = f64(done) / seconds;
-      text << "  ·  " << Format::shortSize(u64(speed)) << "/s";
+      f64 perSecond = f64(done) / seconds;
+      speed = std::toString(Format::shortSize(u64(perSecond)), "/s");
       if (total > done)
-        text << "  ·  " << Format::duration(u64(f64(total - done) / speed + 0.5)) << " left";
+        time << "   Left: " << Format::duration(u64(f64(total - done) / perSecond + 0.5));
     }
-    gtk_label_set_text((GtkLabel*)this.info, text.c_str());
+    gtk_label_set_text((GtkLabel*)this.speed, speed.c_str());
+    gtk_label_set_text((GtkLabel*)this.time, time.c_str());
   }
 
+  static void showFraction(GtkWidget* bar, GtkWidget* percent, f64 fraction)
+  {
+    gtk_progress_bar_set_fraction((GtkProgressBar*)bar, fraction);
+    std::String text = std::toString(u32(fraction * 100), " %");
+    gtk_label_set_text((GtkLabel*)percent, text.c_str());
+  }
+
+  // "45% Copying" as Total Commander's title (and so the taskbar) says it, "(paused)" and "(background)".
   void showTitle()
   {
     const char* titles[4] = {"Copying", "Moving", "Moving to the trash", "Deleting"};
-    std::String title(titles[usize(this.job->kind)]);
+    std::String title = std::toString(this.titlePercent, "% ", titles[usize(this.job->kind)]);
+    if (this.job->paused.load())
+      title << " (paused)";
     if (this.job->background.load())
       title << " (background)";
     gtk_window_set_title((GtkWindow*)this.dialog, title.c_str());
+  }
+
+  // A row of the From / To grid: its name and a path cut in the middle, so both ends show.
+  GtkWidget* pathRow(GtkGrid* grid, i32 row, const char* name)
+  {
+    GtkWidget* title = gtk_label_new(name);
+    gtk_label_set_xalign((GtkLabel*)title, 0);
+    gtk_widget_add_css_class(title, "dim-label");
+    GtkWidget* path = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)path, 0);
+    gtk_label_set_ellipsize((GtkLabel*)path, PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_set_hexpand(path, 1);
+    gtk_grid_attach(grid, title, 0, row, 1, 1);
+    gtk_grid_attach(grid, path, 1, row, 1, 1);
+    return path;
+  }
+
+  // A tall bar with its percentage written on it (an overlay: GTK's own text sits above a bar).
+  GtkWidget* wideBar(GtkWidget*& percent)
+  {
+    GtkWidget* bar = gtk_progress_bar_new();
+    gtk_widget_add_css_class(bar, "kc-job-bar");
+    percent = gtk_label_new(nullptr);
+    gtk_widget_add_css_class(percent, "kc-job-percent");
+    gtk_widget_set_halign(percent, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(percent, GTK_ALIGN_CENTER);
+    GtkWidget* overlay = gtk_overlay_new();
+    gtk_overlay_set_child((GtkOverlay*)overlay, bar);
+    gtk_overlay_add_overlay((GtkOverlay*)overlay, percent);
+    return overlay;
+  }
+
+  static GtkWidget* infoLabel(f32 xalign)
+  {
+    GtkWidget* label = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)label, xalign);
+    gtk_widget_set_hexpand(label, 1);
+    return label;
   }
 
   void showDialog()
@@ -113,34 +207,62 @@ private:
     gtk_window_set_modal((GtkWindow*)this.dialog, background ? 0 : 1);
     gtk_window_set_deletable((GtkWindow*)this.dialog, 0);
     this.showTitle();
-    gtk_window_set_default_size((GtkWindow*)this.dialog, 480, -1);
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 640, -1);
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(box, "kc-dialog");
-    this.label = gtk_label_new(nullptr);
-    gtk_label_set_xalign((GtkLabel*)this.label, 0);
-    gtk_label_set_ellipsize((GtkLabel*)this.label, PANGO_ELLIPSIZE_MIDDLE);
-    this.fileBar = gtk_progress_bar_new();
-    this.bar = gtk_progress_bar_new();
-    this.info = gtk_label_new(nullptr);
-    gtk_label_set_xalign((GtkLabel*)this.info, 0);
+
+    GtkWidget* paths = gtk_grid_new();
+    gtk_grid_set_column_spacing((GtkGrid*)paths, 10);
+    gtk_grid_set_row_spacing((GtkGrid*)paths, 2);
+    bool copies = this.job->kind == JobKind::Copy || this.job->kind == JobKind::Move;
+    this.fromLabel = this.pathRow((GtkGrid*)paths, 0, copies ? "From:" : "File:");
+    this.toLabel = this.pathRow((GtkGrid*)paths, 1, "To:");
+    if (!copies)
+      gtk_widget_set_visible(gtk_grid_get_child_at((GtkGrid*)paths, 0, 1), 0);
+    gtk_widget_set_visible(this.toLabel, copies ? 1 : 0);
+    gtk_box_append((GtkBox*)box, paths);
+
+    GtkWidget* fileBar = this.wideBar(this.filePercent);
+    this.fileBar = gtk_overlay_get_child((GtkOverlay*)fileBar);
+    gtk_widget_set_visible(fileBar, copies ? 1 : 0); // a delete has no bytes of a file to count
+    GtkWidget* bar = this.wideBar(this.percent);
+    this.bar = gtk_overlay_get_child((GtkOverlay*)bar);
+    gtk_box_append((GtkBox*)box, fileBar);
+    gtk_box_append((GtkBox*)box, bar);
+
+    // Two lines under the bars: bytes and files of all on the left, speed and time on the right.
+    GtkWidget* info = gtk_grid_new();
+    gtk_grid_set_column_spacing((GtkGrid*)info, 16);
+    gtk_grid_set_row_spacing((GtkGrid*)info, 2);
+    this.bytes = This::infoLabel(0);
+    this.files = This::infoLabel(0);
+    this.speed = This::infoLabel(1);
+    this.time = This::infoLabel(1);
+    gtk_grid_attach((GtkGrid*)info, this.bytes, 0, 0, 1, 1);
+    gtk_grid_attach((GtkGrid*)info, this.speed, 1, 0, 1, 1);
+    gtk_grid_attach((GtkGrid*)info, this.files, 0, 1, 1, 1);
+    gtk_grid_attach((GtkGrid*)info, this.time, 1, 1, 1, 1);
+    gtk_box_append((GtkBox*)box, info);
+
     GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(buttons, "kc-job-buttons");
     this.backgroundButton = gtk_button_new_with_label("Background");
     gtk_widget_set_tooltip_text(this.backgroundButton, "Let it run on while you work in the panels");
     gtk_widget_set_visible(this.backgroundButton, background ? 0 : 1);
     gtkConnect(this.backgroundButton, "clicked", (GCallback)gtkJobRunBackground, &this);
+    this.pauseButton = gtk_button_new_with_label("Pause");
+    gtkConnect(this.pauseButton, "clicked", (GCallback)gtkJobRunPause, &this);
     GtkWidget* cancel = gtk_button_new_with_label("Cancel");
     gtkConnect(cancel, "clicked", (GCallback)gtkJobRunCancel, &this);
     gtk_box_append((GtkBox*)buttons, this.backgroundButton);
+    gtk_box_append((GtkBox*)buttons, this.pauseButton);
     gtk_box_append((GtkBox*)buttons, cancel);
-    gtk_box_append((GtkBox*)box, this.label);
-    gtk_box_append((GtkBox*)box, this.fileBar);
-    gtk_box_append((GtkBox*)box, this.bar);
-    gtk_box_append((GtkBox*)box, this.info);
     gtk_box_append((GtkBox*)box, buttons);
     gtk_window_set_child((GtkWindow*)this.dialog, box);
     // The window may go before the job ends (the main window closed): then the pointer is null, never stale.
     g_object_add_weak_pointer((GObject*)this.dialog, (gpointer*)&this.dialog);
+    this.update();
     gtk_window_present((GtkWindow*)this.dialog);
   }
 
@@ -149,12 +271,22 @@ private:
   std::Function<void()> finished;
   std::Thread thread;
   i64 started = 0;
+  i64 pausedSince = 0; // when Pause was pressed
+  i64 pausedTotal = 0; // microseconds spent paused, left out of the speed and the time
+  u32 titlePercent = 0;
   GtkWidget* dialog = nullptr;
-  GtkWidget* label = nullptr;
+  GtkWidget* fromLabel = nullptr;
+  GtkWidget* toLabel = nullptr;
   GtkWidget* fileBar = nullptr; // the file being copied
+  GtkWidget* filePercent = nullptr;
   GtkWidget* bar = nullptr;     // the whole job
-  GtkWidget* info = nullptr;    // bytes, files, speed, time left
+  GtkWidget* percent = nullptr;
+  GtkWidget* bytes = nullptr;   // "1.2 GB / 4.0 GB"
+  GtkWidget* files = nullptr;   // "File 3 of 10"
+  GtkWidget* speed = nullptr;   // "180.0 MB/s", "Paused"
+  GtkWidget* time = nullptr;    // "Time: 0:05   Left: 0:17"
   GtkWidget* backgroundButton = nullptr;
+  GtkWidget* pauseButton = nullptr;
 };
 
 // The desktop's trash (GIO: ~/.local/share/Trash, or a disk's own .Trash-UID): called on the worker thread.

@@ -420,6 +420,9 @@ private:
   // panel's cursor dimmed (its text in the normal colour, not the selection's white); marked entries red.
   static const char* CSS = ".kc-path, .kc-status, .kc-drive, .kc-summary { padding: 3px 6px; }\n"
                            ".kc-dialog { margin: 14px; }\n"
+                           ".kc-job-bar > trough, .kc-job-bar > trough > progress { min-height: 22px; }\n"
+                           ".kc-job-percent { font-weight: bold; }\n"
+                           ".kc-job-buttons { margin-top: 6px; }\n"
                            ".kc-drives row { padding: 3px 8px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"

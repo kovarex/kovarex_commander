@@ -116,6 +116,23 @@ suite FileJobs
     check(!std::filesystem::exists(this.root / "target" / "zeta.txt"));
   }
 
+  test PauseHoldsTheJobUntilResumed : TemporaryTree
+  {
+    TemporaryTree::write(this.root / "big.bin", std::String(3 * 1024 * 1024, 'k'));
+    std::filesystem::create_directory(this.root / "target");
+    FileJob job(JobKind::Copy, Paths{this.root / "big.bin"}, this.root / "target");
+    job.paused.store(true);
+    FileJob* running = &job;
+    std::Thread worker([running]() { running->run(noTrash); });
+    std::thisThread::sleepFor(std::Milliseconds(150));
+    check(!job.finished.load());
+    check(job.doneBytes.load() == 0); // paused before it began: nothing copied
+    job.paused.store(false);
+    worker.join();
+    check(job.error().empty() && job.doneBytes.load() == 3 * 1024 * 1024);
+    check(std::filesystem::file_size(this.root / "target" / "big.bin") == 3 * 1024 * 1024);
+  }
+
   std::String noTrash(const std::filesystem::path&) { return std::String("no trash in tests"); }
 }
 

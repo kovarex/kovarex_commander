@@ -98,6 +98,7 @@ public:
         }
       for (const std::filesystem::path& source : this.sources)
       {
+        this.waitWhilePaused();
         if (this.cancelRequested.load())
           break;
         if (this.kind == JobKind::Trash || this.kind == JobKind::Delete)
@@ -148,6 +149,14 @@ public:
     return std::toString(this.currentFrom, "  →  ", this.currentTo);
   }
 
+  // The same, apart: where from and where to (empty for a delete), for a window that shows them on lines of
+  // their own.
+  std::Pair<std::String, std::String> currentPaths()
+  {
+    std::LockGuard<std::Mutex> lock(this.mutex);
+    return std::Pair<std::String, std::String>(this.currentFrom, this.currentTo);
+  }
+
   std::String error()
   {
     std::LockGuard<std::Mutex> lock(this.mutex);
@@ -168,6 +177,7 @@ public:
   std::Function<void()> afterChunk;   // called on the worker after each chunk of a local copy (tests)
   std::Atomic<bool> cancelRequested = false; // checked between files
   std::Atomic<bool> finished = false;
+  std::Atomic<bool> paused = false; // Pause: the worker waits after the chunk it is on, until resumed or cancelled
   // The job runs in the background (its Background button, or F2 Queue): the user works on in the panels.
   std::Atomic<bool> background = false;
   std::Function<void()> movedToBackground; // the UI thread's, called when the Background button is pressed
@@ -321,10 +331,18 @@ public:
   }
 
   // For a FileSystem's fetch and store as for the local copy: bytes done, of the file and of the job.
+  // Every chunk passes here, so a paused job holds here (a local copy, an archive's, a server's transfer).
   void addDone(u64 bytes)
   {
     this.doneBytes.store(this.doneBytes.load() + bytes);
     this.fileDoneBytes.store(this.fileDoneBytes.load() + bytes);
+    this.waitWhilePaused();
+  }
+
+  void waitWhilePaused()
+  {
+    while (this.paused.load() && !this.cancelRequested.load())
+      std::thisThread::sleepFor(std::Milliseconds(20));
   }
 
   // A file starts: where from, where to, its size.
