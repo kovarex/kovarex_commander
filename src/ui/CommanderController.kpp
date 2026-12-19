@@ -442,8 +442,10 @@ private:
     std::Vector<std::filesystem::path> sources = this.sources();
     if (sources.empty() || this.foregroundJob || (kind == JobKind::Move && this.readOnly()))
       return;
-    std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Move ", This::describe(sources), " to:");
-    std::String initial = this.commander.otherPanel().getDirectory().string();
+    std::String title = std::toString(kind == JobKind::Copy ? "Copy " : "Rename/move ", This::describe(sources), " to:");
+    // One entry is offered under its own name, which can be edited too (F6 renames, as in Total Commander).
+    std::filesystem::path otherDirectory = this.commander.otherPanel().getDirectory();
+    std::String initial = (sources.size() == 1 ? otherDirectory / sources[0].filename() : otherDirectory).string();
     std::filesystem::path base = this.commander.activePanel().getDirectory();
     std::SharedPtr<FileSystem> from = this.commander.activePanel().getFileSystem();
     this.window.askTarget(title, initial, [&this, kind, sources, base, from](std::String target, bool queue)
@@ -458,20 +460,23 @@ private:
     });
   }
 
+  // Shift+F6, or a slow second click on the entry under the cursor: its name edited in place in the list.
   void rename()
   {
+    Side side = this.commander.activeSide();
     const Panel& panel = this.commander.activePanel();
     const FileEntry* entry = panel.current();
     if (!entry || entry->isParentLink() || this.foregroundJob || this.readOnly())
       return;
     std::filesystem::path source = panel.getDirectory() / entry->name;
-    this.window.askText("Rename to:", entry->name, [&this, source](std::String name)
+    this.window.editName(side, panel.getCursor(), entry->name, [&this, source](std::String name)
     {
-      if (!name.empty() && name != source.filename().string())
-      {
-        std::Vector<std::filesystem::path> sources{source};
-        this.start(std::makeShared<FileJob>(JobKind::Move, sources, source.parent_path() / name));
-      }
+      if (name.empty() || name == source.filename().string())
+        return;
+      if (this.foregroundJob)
+        return this.window.showMessage("a job is running: rename it once it is finished");
+      std::Vector<std::filesystem::path> sources{source};
+      this.start(std::makeShared<FileJob>(JobKind::Move, sources, source.parent_path() / name));
     });
   }
 

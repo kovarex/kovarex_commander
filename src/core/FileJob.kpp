@@ -23,10 +23,12 @@ public:
                                        : std::filesystem::is_directory(this.target, ignored);
   }
 
-  // Where a source goes: into the target directory, or a single source to the target name.
+  // Where a source goes: into the target directory, or a single source to the target name. A single source
+  // onto a directory of its own name goes onto it, not into it (F5 and F6 offer the other panel's directory
+  // with the entry's name, which merges with a directory of that name there).
   std::filesystem::path targetOf(const std::filesystem::path& source) const
   {
-    if (this.sources.size() == 1 && !this.targetIsDirectory)
+    if (this.sources.size() == 1 && (!this.targetIsDirectory || this.target.filename() == source.filename()))
       return this.target;
     return this.target / source.filename();
   }

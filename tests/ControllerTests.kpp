@@ -24,6 +24,13 @@ public:
       accept(this.answer.empty() ? std::String(initial) : this.answer);
   }
 
+  virtual void editName(Side side, usize row, std::StringView name, std::Function<void(std::String)> accept) override
+  {
+    this.calls.push_back(std::toString("edit ", side, " ", row, " ", name));
+    if (!this.cancel)
+      accept(this.answer.empty() ? std::String(name) : this.answer);
+  }
+
   virtual void askTarget(std::StringView title, std::StringView initial, std::Function<void(std::String, bool)> accept) override
   {
     this.calls.push_back(std::toString("ask ", title, " ", initial));
@@ -266,6 +273,47 @@ suite Controller
     controller.handleKey(Key::Rename);
     check(std::filesystem::exists(this.root / "omega.txt"));
     check(commander.panel(Side::Left).current()->name == "omega.txt");
+  }
+
+  // F6 offers the other panel's directory with the entry's name: the name edited renames it on the way.
+  test MoveOffersTheNameToEdit : TemporaryTree
+  {
+    Commander commander(this.root, this.root / "Beta");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    commander.panel(Side::Left).moveCursorTo("zeta.txt");
+    window.answer = (this.root / "Beta" / "omega.txt").string();
+    controller.handleKey(Key::Move);
+    check(std::find(window.calls.begin(), window.calls.end(),
+                    std::toString("ask Rename/move zeta.txt to: ", (this.root / "Beta" / "zeta.txt").string())) != window.calls.end());
+    check(!std::filesystem::exists(this.root / "zeta.txt"));
+    check(std::filesystem::file_size(this.root / "Beta" / "omega.txt") == 7);
+    check(commander.panel(Side::Right).current()->name == "omega.txt");
+    // Within the same directory: a rename.
+    window.answer = (this.root / "pear.c").string();
+    commander.panel(Side::Left).moveCursorTo("banana.c");
+    controller.handleKey(Key::Move);
+    check(std::filesystem::exists(this.root / "pear.c") && !std::filesystem::exists(this.root / "banana.c"));
+    check(commander.panel(Side::Left).current()->name == "pear.c");
+    // A directory as offered onto a directory of its name merges with it, not into it.
+    std::filesystem::create_directories(this.root / "Beta" / "alpha");
+    window.answer.clear();
+    commander.panel(Side::Left).moveCursorTo("alpha");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::exists(this.root / "Beta" / "alpha" / "inner.txt"));
+    check(!std::filesystem::exists(this.root / "Beta" / "alpha" / "alpha"));
+  }
+
+  test RenameInPlaceCanBeCancelled : TemporaryTree
+  {
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    commander.panel(Side::Left).moveCursorTo("zeta.txt");
+    window.cancel = true;
+    controller.handleKey(Key::Rename);
+    check(window.calls.back() == std::toString("edit ", Side::Left, " ", commander.panel(Side::Left).getCursor(), " zeta.txt"));
+    check(std::filesystem::exists(this.root / "zeta.txt"));
   }
 
   test NewFolderAndDelete : TemporaryTree

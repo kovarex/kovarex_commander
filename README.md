@@ -80,8 +80,11 @@ inverts the marks on files, Ctrl+A marks everything.
 
 The F-key bar under the panels, also clickable: F3 opens the file with its application, F4 in the text editor
 (text/plain's application); F5 copies and F6 moves the marked entries (or the one under the cursor) to the other
-panel's directory, asking for the target first (editable: another directory, or a new name for a single entry)
-and then whether to overwrite or skip targets that exist; Shift+F6 renames in place; F7 makes a directory; F8
+panel's directory, asking for the target first and then whether to overwrite or skip targets that exist. As in
+Total Commander, a single entry's target is the other panel's directory with the entry's name, its name selected
+without the extension, so F6 also renames (in the same directory or on the way). Shift+F6, or a slow second click
+on the name under the cursor (slower than a double click), edits the name in place in the list: Enter or a click
+elsewhere renames, Escape keeps the old name. F7 makes a directory; F8
 or Delete moves to the desktop's trash, Shift+F8 or Shift+Delete deletes for good, each after a question. A
 copy, move or delete runs on a worker thread: the window stays responsive, a job longer than 300 ms shows its
 progress, and both panels reload when it ends. The progress window shows the file being copied ("from → to")

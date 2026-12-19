@@ -7,8 +7,10 @@ class GtkTextRequest
 {
 public:
   // secret: a password, its characters not shown. queue: what F2 Queue does with the text; none, no such button.
+  // selectName: a path whose last name is selected without its extension (F5's and F6's target); else all.
   GtkTextRequest(GtkWindow* parent, std::StringView title, std::StringView initial, std::Function<void(std::String)> accept,
-                 bool secret = false, std::Function<void(std::String)> queue = std::Function<void(std::String)>())
+                 bool secret = false, std::Function<void(std::String)> queue = std::Function<void(std::String)>(),
+                 bool selectName = false)
     : accept(std::move(accept))
     , queue(std::move(queue))
   {
@@ -62,10 +64,24 @@ public:
                                                           gtk_named_action_new("window.close")));
     gtk_widget_add_controller(this.dialog, shortcuts);
     gtk_window_present((GtkWindow*)this.dialog);
-    // A name is selected without its extension, as Total Commander does when renaming.
-    usize dot = initialText.rfind('.');
-    i32 end = dot == std::String::npos || dot == 0 ? -1 : i32(g_utf8_strlen(initialText.c_str(), i64(dot)));
-    gtk_editable_select_region((GtkEditable*)this.entry, 0, end);
+    if (selectName)
+      This::selectName((GtkEditable*)this.entry, initialText);
+    else
+      gtk_editable_select_region((GtkEditable*)this.entry, 0, -1);
+  }
+
+  // The last name of a path selected without its extension, as Total Commander selects it to rename: "x/y/" selects
+  // nothing (the cursor at the end), "a.tar.gz" selects "a.tar", ".bashrc" all of it.
+  static void selectName(GtkEditable* editable, const std::String& text)
+  {
+    usize slash = text.rfind('/');
+    usize start = slash == std::String::npos ? 0 : slash + 1;
+    usize dot = text.rfind('.');
+    usize end = dot == std::String::npos || dot <= start ? text.size() : dot;
+    i32 from = i32(g_utf8_strlen(text.c_str(), i64(start)));
+    i32 to = i32(g_utf8_strlen(text.c_str(), i64(end)));
+    gtk_editable_set_position(editable, to);
+    gtk_editable_select_region(editable, from, to);
   }
 
   void accepted()

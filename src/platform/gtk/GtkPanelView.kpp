@@ -33,6 +33,7 @@ public:
     GtkGesture* press = gtk_gesture_click_new();
     gtk_event_controller_set_propagation_phase((GtkEventController*)press, GTK_PHASE_CAPTURE);
     gtkConnect(press, "pressed", (GCallback)gtkPanelPressed, &this);
+    gtkConnect(press, "released", (GCallback)gtkPanelReleased, &this);
     gtk_widget_add_controller(this.view, (GtkEventController*)press);
     // Rows drag out to other programs (a file manager, a browser, Claude) as files.
     GtkDragSource* drag = gtk_drag_source_new();
@@ -43,7 +44,27 @@ public:
     GtkWidget* scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child((GtkScrolledWindow*)scrolled, this.view);
     gtk_widget_set_vexpand(scrolled, 1);
-    gtk_box_append((GtkBox*)this.box, scrolled);
+    // Over the list, the line in which a name is edited in place (Shift+F6, a slow click), hidden until then.
+    this.overlay = gtk_overlay_new();
+    gtk_overlay_set_child((GtkOverlay*)this.overlay, scrolled);
+    gtk_widget_set_vexpand(this.overlay, 1);
+    gtk_box_append((GtkBox*)this.box, this.overlay);
+    this.nameEntry = gtk_entry_new();
+    gtk_widget_add_css_class(this.nameEntry, "kc-rename");
+    gtk_widget_set_halign(this.nameEntry, GTK_ALIGN_START);
+    gtk_widget_set_valign(this.nameEntry, GTK_ALIGN_START);
+    gtk_widget_set_visible(this.nameEntry, 0);
+    gtk_overlay_add_overlay((GtkOverlay*)this.overlay, this.nameEntry);
+    gtkConnect(this.nameEntry, "activate", (GCallback)gtkPanelNameAccepted, &this);
+    GtkEventController* nameKeys = gtk_event_controller_key_new();
+    gtkConnect(nameKeys, "key-pressed", (GCallback)gtkPanelNameKey, &this);
+    gtk_widget_add_controller(this.nameEntry, nameKeys);
+    GtkEventController* nameFocus = gtk_event_controller_focus_new();
+    gtkConnect(nameFocus, "leave", (GCallback)gtkPanelNameLeft, &this);
+    gtk_widget_add_controller(this.nameEntry, nameFocus);
+    // The list scrolled under the line: the name as edited is taken, as when the focus leaves it.
+    gtkConnect(gtk_scrolled_window_get_vadjustment((GtkScrolledWindow*)scrolled), "value-changed",
+               (GCallback)gtkPanelScrolled, &this);
     this.summaryLabel = This::lineLabel("kc-summary");
     gtk_box_append((GtkBox*)this.box, this.summaryLabel);
   }
@@ -184,7 +205,10 @@ public:
     GtkWidget* label = gtk_label_new(nullptr);
     gtk_label_set_xalign((GtkLabel*)label, column == SortMode::Size ? 1 : 0);
     if (column == SortMode::Name)
+    {
       gtk_label_set_ellipsize((GtkLabel*)label, PANGO_ELLIPSIZE_END);
+      g_object_set_data((GObject*)label, "kc-name", (gpointer)1); // where a name is edited in place
+    }
     gtk_column_view_cell_set_child(cell, label);
   }
 
@@ -278,8 +302,115 @@ public:
       this.owner.controller.click(this.side, row);
   }
 
-  // A press anywhere in the list gives this panel the focus, also on the row already under the cursor.
-  void pressed() { this.owner.controller.click(this.side, this.panel().getCursor()); }
+  // A press anywhere in the list gives this panel the focus, also on the row already under the cursor. A single
+  // click on the name under the cursor of the active panel may be the first half of a slow double click, which
+  // edits the name in place (released() starts the wait); any other press ends such a wait.
+  void pressed(i32 presses, f64 x, f64 y)
+  {
+    this.cancelSlowClick();
+    std::Optional<usize> row = this.nameRowAt(x, y);
+    this.slowClickArmed = presses == 1 && this.active && row && *row == this.panel().getCursor() && !this.isEditing();
+    this.owner.controller.click(this.side, this.panel().getCursor());
+  }
+
+  // The button went up without a drag (a drag cancels the click): unless a second click comes within the
+  // desktop's double-click time (a double click opens the entry), the name is edited in place, as in Total
+  // Commander and file managers.
+  void released(i32 presses)
+  {
+    if (!this.slowClickArmed || presses != 1)
+      return;
+    this.slowClickArmed = false;
+    i32 doubleClick = 400;
+    g_object_get(gtk_widget_get_settings(this.view), "gtk-double-click-time", &doubleClick, nullptr);
+    this.slowClickRow = this.panel().getCursor();
+    this.slowClickTimer = g_timeout_add(u32(std::max(doubleClick, 100)) + 50, gtkPanelSlowClickDue, &this);
+  }
+
+  void slowClickDue()
+  {
+    this.slowClickTimer = 0;
+    if (this.active && this.panel().getCursor() == this.slowClickRow && !this.isEditing())
+      this.owner.controller.handleKey(Key::Rename);
+  }
+
+  void cancelSlowClick()
+  {
+    this.slowClickArmed = false;
+    if (this.slowClickTimer)
+      g_source_remove(this.slowClickTimer);
+    this.slowClickTimer = 0;
+  }
+
+  // The name of a row edited over its cell, its name selected without the extension; Enter or leaving the line
+  // takes it, Escape keeps the old one. False when the row is not on screen.
+  bool editName(usize row, std::StringView name, std::Function<void(std::String)>& accept)
+  {
+    this.cancelSlowClick();
+    this.finishEdit(false);
+    GtkWidget* cell = this.nameCellOf(row);
+    graphene_rect_t bounds = {};
+    if (!cell || !gtk_widget_compute_bounds(cell, this.overlay, &bounds))
+      return false;
+    std::String text(name);
+    this.nameAccept = std::move(accept);
+    gtk_editable_set_text((GtkEditable*)this.nameEntry, text.c_str());
+    gtk_widget_set_margin_start(this.nameEntry, i32(bounds.origin.x));
+    gtk_widget_set_margin_top(this.nameEntry, i32(bounds.origin.y));
+    gtk_widget_set_size_request(this.nameEntry, std::max(i32(bounds.size.width), 120), i32(bounds.size.height));
+    gtk_widget_set_visible(this.nameEntry, 1);
+    this.editing = true;
+    // Focused and selected once GTK has shown the line: a line not mapped yet takes neither.
+    g_idle_add(gtkPanelNameShown, &this);
+    return true;
+  }
+
+  void nameShown()
+  {
+    if (!this.editing)
+      return;
+    // Selected first, then focused without GTK's select-all: each selection taken with the focus claims X11's
+    // PRIMARY, and the late notice that the first claim was lost clears the second selection.
+    std::String text(gtk_editable_get_text((GtkEditable*)this.nameEntry));
+    GtkTextRequest::selectName((GtkEditable*)this.nameEntry, text);
+    gtk_entry_grab_focus_without_selecting((GtkEntry*)this.nameEntry);
+  }
+
+  bool isEditing() const { return this.editing; }
+
+  // The edit ends: accept gets the name as edited, unless cancelled. The list has the focus again, unless the
+  // focus went elsewhere (a click on the other panel).
+  void finishEdit(bool accepted, bool refocus = true)
+  {
+    if (!this.editing)
+      return;
+    this.editing = false;
+    std::String text(gtk_editable_get_text((GtkEditable*)this.nameEntry));
+    std::Function<void(std::String)> accept = std::move(this.nameAccept);
+    this.nameAccept = std::Function<void(std::String)>();
+    gtk_widget_set_visible(this.nameEntry, 0);
+    if (refocus)
+      gtk_widget_grab_focus(this.view);
+    if (accepted && accept)
+      accept(text);
+  }
+
+  // A press elsewhere than in the line ends the edit, taking the name.
+  void endEditUnlessIn(GtkWidget* picked)
+  {
+    if (this.editing && (!picked || (picked != this.nameEntry && !gtk_widget_is_ancestor(picked, this.nameEntry))))
+      this.finishEdit(true);
+  }
+
+  // Escape in the line cancels the edit.
+  bool nameKey(u32 keyValue)
+  {
+    if (keyValue != GDK_KEY_Escape)
+      return false;
+    this.finishEdit(false);
+    return true;
+  }
+
   void activated(u32 row) { this.owner.controller.activate(this.side, row); }
 
   // A column header was clicked: GTK's sorter says which column and which way; the panel sorts itself.
@@ -358,6 +489,38 @@ private:
       g_object_set_data((GObject*)parent, "kc-row", row);
   }
 
+  // The row whose name is under (x, y) in the list (not its size or date), if any.
+  std::Optional<usize> nameRowAt(f64 x, f64 y) const
+  {
+    bool onName = false;
+    for (GtkWidget* widget = gtk_widget_pick(this.view, x, y, GTK_PICK_DEFAULT); widget && widget != this.view;
+         widget = gtk_widget_get_parent(widget))
+    {
+      if (g_object_get_data((GObject*)widget, "kc-name"))
+        onName = true;
+      if (usize row = usize(g_object_get_data((GObject*)widget, "kc-row")); row > 0 && onName)
+        return usize(row - 1);
+    }
+    return std::nullopt;
+  }
+
+  // The cell of a row's name on screen (its label's parent), found among the list's widgets by the tags bindCell
+  // gives them; none when the row is not on screen.
+  GtkWidget* nameCellOf(usize row) const { return This::findNameCell(this.view, row + 1); }
+
+  static GtkWidget* findNameCell(GtkWidget* widget, usize tag)
+  {
+    for (GtkWidget* child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child))
+    {
+      if (g_object_get_data((GObject*)child, "kc-name") && usize(g_object_get_data((GObject*)child, "kc-row")) == tag &&
+          gtk_widget_get_mapped(child))
+        return gtk_widget_get_parent(child);
+      if (GtkWidget* found = This::findNameCell(child, tag))
+        return found;
+    }
+    return nullptr;
+  }
+
   // The row under (x, y) in the list: the widget there, or the nearest of its parents that is a tagged cell.
   std::Optional<usize> rowAt(f64 x, f64 y) const
   {
@@ -423,4 +586,11 @@ private:
   GFileMonitor* monitor = nullptr;
   bool reloadPending = false;
   bool updating = false; // the panel is being shown: GTK's signals are its own echo, not the user
+  GtkWidget* overlay = nullptr;   // the list, and over it the line a name is edited in
+  GtkWidget* nameEntry = nullptr; // that line
+  bool editing = false;           // it is shown
+  std::Function<void(std::String)> nameAccept; // what takes the edited name
+  bool slowClickArmed = false; // a press on the cursor's name: its release starts the wait for a second click
+  u32 slowClickTimer = 0;      // that wait (a GLib source), 0 when none
+  usize slowClickRow = 0;      // the row it is for
 };

@@ -26,14 +26,44 @@ extern "C" GdkContentProvider* gtkPanelDragPrepare(GtkDragSource* source, gdoubl
   return ((GtkPanelView*)view)->dragPrepare(source, x, y);
 }
 
-extern "C" void gtkPanelPressed(GtkGestureClick*, gint, gdouble, gdouble, gpointer view)
+extern "C" void gtkPanelPressed(GtkGestureClick*, gint presses, gdouble x, gdouble y, gpointer view)
 {
-  ((GtkPanelView*)view)->pressed();
+  ((GtkPanelView*)view)->pressed(presses, x, y);
+}
+
+extern "C" void gtkPanelReleased(GtkGestureClick*, gint presses, gdouble, gdouble, gpointer view)
+{
+  ((GtkPanelView*)view)->released(presses);
+}
+
+extern "C" gboolean gtkPanelSlowClickDue(gpointer view)
+{
+  ((GtkPanelView*)view)->slowClickDue();
+  return 0;
+}
+
+extern "C" gboolean gtkPanelNameShown(gpointer view)
+{
+  ((GtkPanelView*)view)->nameShown();
+  return 0;
+}
+
+extern "C" void gtkPanelNameAccepted(GtkEntry*, gpointer view) { ((GtkPanelView*)view)->finishEdit(true); }
+extern "C" void gtkPanelNameLeft(GtkEventControllerFocus*, gpointer view) { ((GtkPanelView*)view)->finishEdit(true, false); }
+extern "C" void gtkPanelScrolled(GtkAdjustment*, gpointer view) { ((GtkPanelView*)view)->finishEdit(true); }
+extern "C" gboolean gtkPanelNameKey(GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer view)
+{
+  return ((GtkPanelView*)view)->nameKey(key) ? 1 : 0;
 }
 
 extern "C" gboolean gtkWindowKeyPressed(GtkEventControllerKey*, guint key, guint, GdkModifierType state, gpointer window)
 {
   return ((GtkCommanderWindow*)window)->keyPressed(key, state) ? 1 : 0;
+}
+
+extern "C" void gtkWindowPressed(GtkGestureClick*, gint, gdouble x, gdouble y, gpointer window)
+{
+  ((GtkCommanderWindow*)window)->pressed(x, y);
 }
 
 extern "C" gboolean gtkWindowCloseRequest(GtkWindow*, gpointer window)
