@@ -214,6 +214,13 @@ public:
     return this.mounted->title(this.directory.lexically_relative(this.mounted->root()));
   }
 
+  // An entry of the listing, as the title names the directory ("/home/me/a.txt", "sftp://host/pub/a.txt").
+  std::String titleOf(const FileEntry& entry) const
+  {
+    std::filesystem::path path = this.directory / entry.name;
+    return this.mounted ? this.mounted->title(path.lexically_relative(this.mounted->root())) : path.string();
+  }
+
   // Ctrl+H: entries whose names start with '.' hidden or shown.
   void toggleHidden()
   {

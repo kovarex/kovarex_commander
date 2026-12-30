@@ -41,7 +41,10 @@ Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory
 Ctrl+PageUp goes up, Ctrl+\\ to the root; Alt+Left and Alt+Right go back and forward through the directories
 the panel showed; Tab switches panels, Ctrl+U swaps them; Ctrl+H hides or shows hidden files; Ctrl+R reloads
 (a panel also reloads by itself when its directory changes on disk); F10 or Ctrl+Q quits. Clicking a column
-header sorts by it, a double click opens.
+header sorts by it, a double click opens. A right click on the path above a panel offers Copy path (to the clipboard;
+on a server the whole address, without the password). A right click on an entry offers Open, Copy path and, for a file,
+Open with..., which lists the installed applications: the type's default and the recommended ones first, typing
+filters them.
 
 As in Total Commander, the line above each panel names its drive and its free space ("[USB DISK]  12 345 678 k
 of 31 250 000 k free": a USB stick's label as the desktop knows it, else the mount point), an archive's name and
@@ -58,6 +61,13 @@ work. The search takes only what is typed, Backspace (a character back) and Esc;
 next and previous match. Every other key ends it and does its own work from where it left the cursor: Up, Down,
 PageDown, Enter into the directory found, Tab, the F keys. Names sort the same way, accents beside their letters
 (Čech between Cech and Cedr).
+
+The command line under the panels runs a command in the active panel's directory: Left or Right (or a click) goes to
+it, Ctrl+Enter adds the name under the cursor to it, quoted. Enter runs the command with your shell in a terminal
+window, which stays open until Enter so its output can be read; Shift+Enter runs it without a terminal, for programs
+with a window of their own. An empty line opens a terminal in the directory. `cd` moves the panel itself (`cd ..`,
+`cd ~/Work`, `cd -`). Up and Down bring back earlier commands, Tab returns to the panel, Escape clears the line first.
+The terminal is the desktop's (`xdg-terminal-exec`), else one that is installed.
 
 Archives are directories: Enter on a zip, 7z, rar, tar (gz, bz2, xz, zst), iso, cpio or cab opens it in the panel,
 `..` at its top leads back out, and a path can go inside one (`kovarex-commander ~/a.zip/docs`). F5 copies out of

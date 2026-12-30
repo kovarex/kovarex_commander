@@ -1,0 +1,89 @@
+requires config::platform == Platform::Linux;
+
+// A command from the command line on its way: started with the user's shell, in a terminal window or without one. One
+// without a terminal says in the status bar when it fails, having no other place to. It deletes itself.
+class GtkCommandRun
+{
+public:
+  static void start(GtkCommanderWindow& window, const std::filesystem::path& directory, std::StringView command, bool inTerminal)
+  {
+    std::String in = directory.string();
+    std::String text(command);
+    const char* own = std::getenv("SHELL");
+    std::String shell = own && own[0] ? own : "/bin/sh";
+    std::Vector<std::String> words;
+    if (inTerminal)
+    {
+      words = This::terminal();
+      if (words.empty())
+        return window.showMessage("no terminal found: install xdg-terminal-exec");
+      // The terminal may be a running one that opens windows in a directory of its own, hence the cd. Ctrl+C ends
+      // the command, not this script, so what it wrote stays to be read.
+      const char* script = "cd -- \"$1\" || exit; [ -n \"$2\" ] || exec \"$3\"; trap : INT; printf '%s> %s\\n' \"$1\" \"$2\"; "
+                           "\"$3\" -ic \"$2\"; printf '\\n[exit code %s, Enter closes]' \"$?\"; read -r _";
+      for (const char* word : std::Vector<const char*>{"sh", "-c", script, "sh"})
+        words.push_back(word);
+      words.push_back(in);
+      words.push_back(text);
+      words.push_back(shell);
+    }
+    else if (text.empty())
+      return;
+    else
+      words = std::Vector<std::String>{shell, "-c", text};
+    std::Vector<char*> argv;
+    for (std::String& word : words)
+      argv.push_back((char*)word.c_str());
+    argv.push_back(nullptr);
+    GError* error = nullptr;
+    GPid child = 0;
+    GSpawnFlags flags = (GSpawnFlags)(G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_SEARCH_PATH);
+    if (!g_spawn_async(in.c_str(), argv.data(), nullptr, flags, nullptr, nullptr, &child, &error))
+    {
+      window.showMessage(error->message);
+      g_error_free(error);
+      return;
+    }
+    window.showMessage(std::toString("started ", inTerminal && text.empty() ? "a terminal" : text));
+    g_child_watch_add(child, gtkCommandEnded, new GtkCommandRun(window, text, inTerminal));
+  }
+
+  void ended(GPid child, i32 status)
+  {
+    g_spawn_close_pid(child);
+    GError* error = nullptr;
+    if (!this.inTerminal && !g_spawn_check_wait_status(status, &error))
+    {
+      this.window.showMessage(std::toString(this.command, ": ", error->message));
+      g_error_free(error);
+    }
+    delete &this;
+  }
+
+private:
+  GtkCommandRun(GtkCommanderWindow& window, std::String command, bool inTerminal)
+    : window(window)
+    , command(std::move(command))
+    , inTerminal(inTerminal)
+  {}
+
+  // The words before a command that run it in a new terminal window: the desktop's choice (xdg-terminal-exec), else
+  // one that is installed.
+  static std::Vector<std::String> terminal()
+  {
+    const char* known[7] = {"xdg-terminal-exec", "x-terminal-emulator", "ghostty", "alacritty", "foot", "konsole", "xterm"};
+    for (usize i = 0; i < 7; ++i)
+    {
+      gchar* path = g_find_program_in_path(known[i]);
+      if (!path)
+        continue;
+      g_free(path);
+      return i == 0 ? std::Vector<std::String>{known[i]} : std::Vector<std::String>{known[i], "-e"};
+    }
+    return std::Vector<std::String>();
+  }
+
+  GtkCommanderWindow& window;
+  std::String command;
+  bool inTerminal = false;
+};

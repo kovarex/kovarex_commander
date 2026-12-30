@@ -99,6 +99,11 @@ public:
         return true; // only during a quick search
       case Key::DriveLeft, Key::DriveRight:
         this.chooseDrive(key == Key::DriveLeft ? Side::Left : Side::Right);
+      case Key::CommandLine:
+        this.window.editCommand("");
+      case Key::NameToCommandLine:
+        if (const FileEntry* entry = panel.current())
+          this.window.editCommand(CommandText::quoted(entry->name) + " ");
     }
     return true;
   }
@@ -119,6 +124,31 @@ public:
       this.window.showCursor(this.commander.activeSide());
     }
     this.window.showMessage(std::toString("Quick search: ", this.search, found ? "" : "  (no match)"));
+  }
+
+  // Enter in the command line: a plain cd moves the active panel, anything else runs in its directory.
+  void runCommand(std::StringView text, bool inTerminal)
+  {
+    std::StringView command = CommandText::trim(text);
+    Side side = this.commander.activeSide();
+    Panel& panel = this.commander.activePanel();
+    if (std::Optional<std::String> to = CommandText::changesTo(command))
+    {
+      if (*to == "-")
+        return this.showIf(side, panel.back());
+      std::filesystem::path directory = panel.getDirectory() / *to; // an absolute one replaces it
+      if (to->empty() || *to == "~" || to->starts_with("~/"))
+      {
+        const char* home = std::getenv("HOME");
+        directory = std::filesystem::path(home ? home : "/");
+        if (to->size() > 2)
+          directory /= to->substr(2);
+      }
+      return this.showIf(side, panel.load(directory));
+    }
+    if (!panel.isLocal())
+      return this.window.showMessage("commands run only in a local directory");
+    this.window.runCommand(panel.getDirectory(), command, inTerminal);
   }
 
   // The directory of a panel changed on disk (the window watches both): it is listed again.
@@ -183,6 +213,41 @@ public:
   {
     this.click(side, row);
     this.enter(side);
+  }
+
+  // A right click on the path above a list.
+  void pathMenu(Side side)
+  {
+    this.focus(side);
+    std::String path = this.commander.panel(side).title();
+    this.window.showMenu(side, std::Vector<std::String>{"Copy path"}, [&this, path](usize) { this.copyPath(path); });
+  }
+
+  // A right click on a row: the cursor goes there, and a menu for it opens (none for "..").
+  void rowMenu(Side side, usize row)
+  {
+    this.click(side, row);
+    const Panel& panel = this.commander.panel(side);
+    const FileEntry* entry = panel.current();
+    if (!entry || entry->isParentLink())
+      return;
+    std::Vector<std::String> choices{"Open"};
+    if (!entry->isDirectory)
+      choices.push_back("Open with...");
+    choices.push_back("Copy path");
+    usize copy = choices.size() - 1;
+    std::String name = entry->name;
+    std::String path = panel.titleOf(*entry);
+    this.window.showMenu(side, choices, [&this, side, name, path, copy](usize choice)
+    {
+      if (choice == copy)
+        return this.copyPath(path);
+      // The panel may have reloaded under the open menu: only the entry the menu was for is opened.
+      const FileEntry* current = this.commander.panel(side).current();
+      if (!current || current->name != name)
+        return this.window.showMessage(std::toString(name, " is not there any more"));
+      choice == 0 ? this.enter(side) : this.openCurrent(OpenMode::With);
+    });
   }
 
   // A column header: the panel is sorted as the header now shows it.
@@ -306,6 +371,12 @@ private:
     if (sources.size() == 1)
       return sources[0].filename().string();
     return std::toString(sources.size(), " items");
+  }
+
+  void copyPath(const std::String& path)
+  {
+    this.window.copyText(path);
+    this.window.showMessage(std::toString("copied to the clipboard: ", path));
   }
 
   void openCurrent(OpenMode mode)
