@@ -9,6 +9,9 @@ public:
 
   virtual const std::filesystem::path& root() const = 0;
 
+  // The directory inside a panel first shows; empty: the top.
+  virtual std::filesystem::path start() const { return std::filesystem::path(); }
+
   // The entries of a directory inside (empty: the top); an error's text, empty when listed.
   virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) = 0;
 

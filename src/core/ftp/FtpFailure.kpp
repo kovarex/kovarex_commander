@@ -1,0 +1,7 @@
+// Why a connection to a server failed, with what the commander can ask the user to go on.
+struct FtpFailure
+{
+  std::String text;
+  bool denied = false;    // the login was refused, or needs a password
+  std::String unknownKey; // SFTP: the fingerprint of a host key that ~/.ssh/known_hosts does not have
+};

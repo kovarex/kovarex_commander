@@ -1,0 +1,160 @@
+// The connections Ctrl+F remembers, in a file of the user's configuration, and their passwords. This class keeps
+// passwords in memory only; a platform's own store (openConnectionStore) keeps them in the system's keyring.
+// They are never written to the file. Passwords can be asked for on any thread, one at a time.
+class ConnectionStore
+{
+public:
+  // file: empty keeps the connections in memory only.
+  ConnectionStore(const std::filesystem::path& file) : file(file) {}
+  virtual ~ConnectionStore() = default;
+
+  // ~/.config/kovarex-commander/connections.ini, or %APPDATA%'s; empty when the system names no such directory.
+  static std::filesystem::path defaultFile()
+  {
+    const char* configuration = getenv("XDG_CONFIG_HOME");
+    if (!configuration || configuration[0] == 0)
+      configuration = getenv("APPDATA");
+    if (configuration && configuration[0] != 0)
+      return std::filesystem::path(configuration) / "kovarex-commander" / "connections.ini";
+    const char* home = getenv("HOME");
+    if (!home || home[0] == 0)
+      return std::filesystem::path();
+    return std::filesystem::path(home) / ".config" / "kovarex-commander" / "connections.ini";
+  }
+
+  // Read from the file every time: another window may have changed it.
+  const std::Vector<Connection>& load()
+  {
+    if (this.file.empty())
+      return this.connections;
+    std::String path = this.file.string();
+    std::InFileStream in(path);
+    if (in.is_open())
+    {
+      std::String text;
+      std::String line;
+      while (std::getline(in, line))
+        text << line << "\n";
+      this.connections = This::parse(text);
+    }
+    else
+      this.connections.clear();
+    return this.connections;
+  }
+
+  // The whole list written, first beside the file: a write that fails leaves the old one. An error's text.
+  std::String save(std::Vector<Connection> list)
+  {
+    if (!this.file.empty())
+    {
+      std::ErrorCode error;
+      std::filesystem::create_directories(this.file.parent_path(), error);
+      std::filesystem::path temporary = this.file;
+      temporary += ".new";
+      std::String path = temporary.string();
+      {
+        std::OutFileStream out(path);
+        std::String text = This::format(list);
+        out.write(text.data(), text.size());
+        out.close();
+        if (!out)
+          return std::toString("cannot write ", path);
+      }
+      std::filesystem::rename(temporary, this.file, error);
+      if (error)
+        return std::toString(this.file.string(), ": ", error.message());
+    }
+    this.connections = std::move(list);
+    return std::String();
+  }
+
+  // A server's password (server: FtpAddress::server()); nothing when none is saved.
+  virtual std::Optional<std::String> password(const std::String& server)
+  {
+    if (!this.passwords.contains(server))
+      return std::Optional<std::String>();
+    return this.passwords[server];
+  }
+
+  // An error's text, empty when saved.
+  virtual std::String savePassword(const std::String& server, const std::String& password)
+  {
+    this.passwords[server] = password;
+    return std::String();
+  }
+
+  virtual void forgetPassword(const std::String& server) { this.passwords.erase(server); }
+
+  // "[name]", then "key=value" lines.
+  static std::String format(const std::Vector<Connection>& list)
+  {
+    std::String text;
+    for (const Connection& connection : list)
+    {
+      const FtpAddress& address = connection.address;
+      std::StringView protocol(address.protocol.prefix());
+      text << "[" << connection.name << "]\n";
+      text << "protocol=" << protocol.substr(0, protocol.size() - 3) << "\n";
+      text << "host=" << address.host << "\n";
+      text << "port=" << std::toString(address.port) << "\n";
+      text << "user=" << address.user << "\n";
+      text << "directory=" << address.path << "\n";
+      text << "savePassword=" << (connection.savePassword ? "1" : "0") << "\n\n";
+    }
+    return text;
+  }
+
+  static std::Vector<Connection> parse(std::StringView text)
+  {
+    std::Vector<Connection> list;
+    while (!text.empty())
+    {
+      usize end = text.find('\n');
+      std::StringView line = text.substr(0, end);
+      text = end == std::StringView::npos ? std::StringView() : text.substr(end + 1);
+      if (!line.empty() && line.back() == '\r')
+        line = line.substr(0, line.size() - 1);
+      if (line.size() >= 2 && line[0] == '[' && line.back() == ']')
+      {
+        Connection connection;
+        connection.name = std::String(line.substr(1, line.size() - 2));
+        list.push_back(std::move(connection));
+        continue;
+      }
+      usize equals = line.find('=');
+      if (list.empty() || equals == std::StringView::npos)
+        continue;
+      std::StringView key = line.substr(0, equals);
+      std::StringView value = line.substr(equals + 1);
+      Connection& connection = list.back();
+      FtpAddress& address = connection.address;
+      if (key == "protocol")
+      {
+        for (FtpProtocol protocol : FtpProtocol::values)
+          if (std::StringView(protocol.prefix()) == std::toString(value, "://"))
+            address.protocol = protocol;
+        address.port = address.protocol.defaultPort();
+      }
+      else if (key == "host")
+        address.host = std::String(value);
+      else if (key == "port")
+      {
+        u64 port = FtpListing::number(value).valueOr(0);
+        if (port > 0 && port <= 65535)
+          address.port = u16(port);
+      }
+      else if (key == "user")
+        address.user = std::String(value);
+      else if (key == "directory")
+        address.path = std::String(value);
+      else if (key == "savePassword")
+        connection.savePassword = value != "0";
+    }
+    return list;
+  }
+
+private:
+  std::filesystem::path file;
+  std::Vector<Connection> connections;
+  std::HashMap<std::String, std::String> passwords;
+};

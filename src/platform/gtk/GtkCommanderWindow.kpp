@@ -8,7 +8,7 @@ class GtkCommanderWindow : public CommanderWindow
 public:
   GtkCommanderWindow(Commander& commander, NativeWindowOptions options)
     : commander(commander)
-    , controller(commander, this)
+    , controller(commander, this, openConnectionStore())
     , options(options)
   {
     GtkCssProvider* css = gtk_css_provider_new();
@@ -118,6 +118,17 @@ public:
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) override
   {
     new GtkTextRequest((GtkWindow*)this.window, title, "", std::move(accept), true);
+  }
+
+  virtual void chooseConnection(const std::Vector<Connection>& connections, usize current,
+                                std::Function<void(ConnectionAction, usize)> chosen) override
+  {
+    new GtkConnectionChooser((GtkWindow*)this.window, connections, current, std::move(chosen));
+  }
+
+  virtual void editConnection(std::StringView title, const Connection& initial, std::Function<void(Connection)> accept) override
+  {
+    new GtkConnectionForm((GtkWindow*)this.window, title, initial, std::move(accept));
   }
 
   // GTK's own question dialog, its last button Cancel.
@@ -449,7 +460,7 @@ private:
                            ".kc-job-bar > trough, .kc-job-bar > trough > progress { min-height: 22px; }\n"
                            ".kc-job-percent { font-weight: bold; }\n"
                            ".kc-job-buttons { margin-top: 6px; }\n"
-                           ".kc-drives row { padding: 3px 8px; }\n"
+                           ".kc-drives row, .kc-connections row { padding: 3px 8px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"

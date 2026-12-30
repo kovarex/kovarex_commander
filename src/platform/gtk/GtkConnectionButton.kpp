@@ -1,0 +1,8 @@
+requires config::platform == Platform::Linux;
+
+// A button of Ctrl+F's list: what it closes the list with.
+struct GtkConnectionButton
+{
+  GtkConnectionChooser* chooser = nullptr;
+  ConnectionAction action = ConnectionAction::Connect;
+};

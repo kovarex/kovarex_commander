@@ -160,3 +160,18 @@ extern "C" gboolean gtkDriveChooserGone(gpointer chooser)
   ((GtkDriveChooser*)chooser)->gone();
   return 0;
 }
+
+extern "C" void gtkConnectionButtonClicked(GtkWidget*, gpointer button)
+{
+  GtkConnectionButton* pressed = (GtkConnectionButton*)button;
+  pressed->chooser->chosen(pressed->action);
+}
+extern "C" void gtkConnectionActivated(GtkListBox*, GtkListBoxRow*, gpointer chooser)
+{
+  ((GtkConnectionChooser*)chooser)->chosen(ConnectionAction::Connect);
+}
+extern "C" void gtkConnectionChooserCancel(GtkWidget*, gpointer chooser) { ((GtkConnectionChooser*)chooser)->cancelled(); }
+extern "C" void gtkConnectionChooserDestroyed(GtkWidget*, gpointer chooser) { ((GtkConnectionChooser*)chooser)->destroyed(); }
+extern "C" void gtkConnectionFormAccept(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->accepted(); }
+extern "C" void gtkConnectionFormCancel(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->cancelled(); }
+extern "C" void gtkConnectionFormDestroyed(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->destroyed(); }

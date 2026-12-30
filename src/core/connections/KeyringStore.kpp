@@ -1,0 +1,72 @@
+requires config::platform == Platform::Linux;
+
+extern "C" import "libsecret/secret.h";
+
+// Passwords in the desktop's keyring (the Secret Service: gnome-keyring, KWallet), through libsecret. A locked
+// keyring asks the user to unlock it, so these are called off the UI thread.
+class KeyringStore : public ConnectionStore
+{
+public:
+  KeyringStore(const std::filesystem::path& file) : ConnectionStore(file) {}
+
+  virtual std::Optional<std::String> password(const std::String& server) override
+  {
+    GHashTable* attributes = This::attributesOf(server);
+    gchar* found = secret_password_lookupv_sync(This::schema(), attributes, nullptr, nullptr);
+    g_hash_table_unref(attributes);
+    if (!found)
+      return std::Optional<std::String>();
+    std::String password(found);
+    secret_password_free(found);
+    return password;
+  }
+
+  virtual std::String savePassword(const std::String& server, const std::String& password) override
+  {
+    GHashTable* attributes = This::attributesOf(server);
+    std::String label = "kovarex commander: " + server;
+    GError* error = nullptr;
+    secret_password_storev_sync(This::schema(), attributes, nullptr, label.c_str(), password.c_str(), nullptr, &error);
+    g_hash_table_unref(attributes);
+    if (!error)
+      return std::String();
+    std::String text = std::toString("the password was not saved: ", error->message);
+    g_error_free(error);
+    return text;
+  }
+
+  virtual void forgetPassword(const std::String& server) override
+  {
+    GHashTable* attributes = This::attributesOf(server);
+    secret_password_clearv_sync(This::schema(), attributes, nullptr, nullptr);
+    g_hash_table_unref(attributes);
+  }
+
+private:
+  static const SecretSchema* schema()
+  {
+    static SecretSchema* made = This::makeSchema();
+    return made;
+  }
+
+  static SecretSchema* makeSchema()
+  {
+    GHashTable* types = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(types, (gpointer)"server", (gpointer)usize(SECRET_SCHEMA_ATTRIBUTE_STRING));
+    SecretSchema* made = secret_schema_newv("com.kovarex.commander", SECRET_SCHEMA_NONE, types);
+    g_hash_table_unref(types);
+    return made;
+  }
+
+  static GHashTable* attributesOf(const std::String& server)
+  {
+    GHashTable* attributes = g_hash_table_new_full(g_str_hash, g_str_equal, nullptr, g_free);
+    g_hash_table_insert(attributes, (gpointer)"server", g_strdup(server.c_str()));
+    return attributes;
+  }
+};
+
+std::SharedPtr<ConnectionStore> openConnectionStore()
+{
+  return std::makeShared<KeyringStore>(ConnectionStore::defaultFile());
+}

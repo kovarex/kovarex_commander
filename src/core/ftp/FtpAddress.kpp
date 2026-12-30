@@ -1,5 +1,6 @@
-// Where Ctrl+F connects, as typed: [ftp:// or ftps://][user[:password]@]host[:port][/path]. ftps:// asks for
-// TLS on the control and data connections (explicit FTPS); ftp:// is plain. No user is anonymous.
+// Where Ctrl+F connects, as typed: [ftp://, ftps:// or sftp://][user[:password]@]host[:port][/path]. ftps:// asks
+// for TLS on the control and data connections (explicit FTPS); ftp:// is plain, and no user is anonymous there.
+// sftp:// is SSH's file transfer, its path the server's own ("~/x" is in the login directory).
 struct FtpAddress
 {
   static std::Optional<FtpAddress> parse(std::StringView text)
@@ -9,13 +10,14 @@ struct FtpAddress
       text = text.substr(1);
     while (!text.empty() && text.back() == ' ')
       text = text.substr(0, text.size() - 1);
-    if (text.starts_with("ftps://"))
-    {
-      address.secure = true;
-      text = text.substr(7);
-    }
-    else if (text.starts_with("ftp://"))
-      text = text.substr(6);
+    for (FtpProtocol protocol : FtpProtocol::values)
+      if (text.starts_with(protocol.prefix()))
+      {
+        address.protocol = protocol;
+        text = text.substr(std::StringView(protocol.prefix()).size());
+        break;
+      }
+    address.port = address.protocol.defaultPort();
     usize slash = text.find('/');
     std::StringView server = text.substr(0, slash);
     if (slash != std::StringView::npos)
@@ -47,22 +49,51 @@ struct FtpAddress
     return address;
   }
 
+  // A connection's form: the protocol chosen, "host[:port]" or a whole address (whose own protocol, user and path
+  // then hold where the form's are empty), the user and the directory. Nothing when there is no host.
+  static std::Optional<FtpAddress> fromForm(FtpProtocol protocol, std::StringView host, std::StringView user,
+                                            std::StringView directory)
+  {
+    bool whole = host.find("://") != std::StringView::npos;
+    std::Optional<FtpAddress> address = FtpAddress::parse(whole ? std::String(host) : std::toString(protocol.prefix(), host));
+    if (!address)
+      return address;
+    if (!user.empty())
+      address->user = std::String(user);
+    if (directory.empty())
+      return address;
+    // SFTP: "/x" is the server's, "x" is in the login directory, as "~/x" is.
+    bool relative = address->protocol == FtpProtocol::Sftp && directory[0] != '/' && directory[0] != '~';
+    while (!directory.empty() && directory[0] == '/')
+      directory = directory.substr(1);
+    while (!directory.empty() && directory.back() == '/')
+      directory = directory.substr(0, directory.size() - 1);
+    address->path = std::toString(relative ? "~/" : "", directory);
+    return address;
+  }
+
   // "ftp://me@host:2121": the server, never the password.
   std::String server() const
   {
-    std::String text = this.secure ? "ftps://" : "ftp://";
+    std::String text = this.protocol.prefix();
     if (!this.user.empty())
       text << this.user << "@";
     text << this.host;
-    if (this.port != 21)
+    if (this.port != this.protocol.defaultPort())
       text << ":" << std::toString(this.port);
     return text;
   }
 
-  std::String user; // empty: anonymous
+  bool isAnonymous() const
+  {
+    return this.protocol != FtpProtocol::Sftp && (this.user.empty() || this.user == "anonymous");
+  }
+
+  std::String user; // empty: anonymous, for SFTP the user of this computer
   std::String password;
   std::String host;
   u16 port = 21;
-  std::String path; // where to start, relative to the login directory
-  bool secure = false;
+  std::String path; // where to start: relative to the login directory, for SFTP to the server's root
+  FtpProtocol protocol = FtpProtocol::Ftp;
+  std::String acceptedKey; // SFTP: the fingerprint of an unknown host key the user agreed to
 };

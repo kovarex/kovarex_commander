@@ -65,6 +65,25 @@ public:
       chosen(this.drive, this.otherPanelsDrive);
   }
 
+  // Ctrl+F's list is answered once with `action` on `connection`; opened again, it is closed.
+  virtual void chooseConnection(const std::Vector<Connection>& connections, usize current,
+                                std::Function<void(ConnectionAction, usize)> chosen) override
+  {
+    this.calls.push_back(std::toString("connections ", connections.size(), " ", current));
+    if (!this.action)
+      return;
+    ConnectionAction picked = *this.action;
+    this.action.reset();
+    chosen(picked, this.connection);
+  }
+
+  virtual void editConnection(std::StringView title, const Connection& initial, std::Function<void(Connection)> accept) override
+  {
+    this.calls.push_back(std::toString("form ", title, " ", initial.name, " ", initial.address.server()));
+    if (!this.cancel)
+      accept(this.form ? *this.form : initial);
+  }
+
   virtual void runInBackground(std::Function<void()> work, std::Function<void()> done) override
   {
     work();
@@ -77,6 +96,9 @@ public:
   bool queue = false; // askTarget answers with F2 Queue
   std::String secret; // what askSecret answers
   usize choice = 0;
+  std::Optional<ConnectionAction> action; // chooseConnection's
+  usize connection = 0;
+  std::Optional<Connection> form; // what editConnection answers; the form as it was when unset
   std::filesystem::path drive; // what chooseDrive picks
   bool otherPanelsDrive = false; // and whether it is the other panel's
   bool cancel = false;

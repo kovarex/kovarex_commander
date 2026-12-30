@@ -1,8 +1,14 @@
 requires config::platform != Platform::Linux;
 
 // FTP comes with libcurl, which only Linux's build links yet.
-std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, std::String& error)
+std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, FtpFailure& failure)
 {
-  error = std::toString(address.server(), ": FTP works only on Linux yet");
+  failure.text = std::toString(address.server(), ": FTP works only on Linux yet");
   return std::SharedPtr<FileSystem>();
+}
+
+// No keyring yet: passwords are kept only while the program runs.
+std::SharedPtr<ConnectionStore> openConnectionStore()
+{
+  return std::makeShared<ConnectionStore>(ConnectionStore::defaultFile());
 }

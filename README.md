@@ -16,8 +16,8 @@ The model, a native window on Linux and a text view.
   files), sorts it by name, extension, size or time (choosing the same column again reverses it), moves a
   cursor, enters directories and goes back up with the cursor on the directory it came from, and keeps a
   selection. `Commander` holds the two panels and which one is active. `FileSystem` is a place a panel lists
-  that is not a local directory: an archive (`src/core/archive/`, libarchive) or an FTP server (`src/core/ftp/`,
-  libcurl), both Linux's only yet.
+  that is not a local directory: an archive (`src/core/archive/`, libarchive) or an FTP or SFTP server
+  (`src/core/ftp/`, libcurl), both Linux's only yet.
 - `src/ui/`: what the commander asks of a native window (`CommanderWindow`) and the behaviour behind every
   one (`CommanderController`: keys, clicks, column headers). Each platform's window implements the first and
   drives the second.
@@ -65,14 +65,25 @@ it, Space counts a directory's size in it, Enter, F3 or F4 on a file in it opens
 directory. Archives are read-only for now: copying into one, moving, renaming and deleting in one are refused
 with a message. On Linux they are read with libarchive; Windows does not open them yet.
 
-FTP: Ctrl+F connects the active panel to a server, `[ftp:// or ftps://][user@]host[:port][/path]` (ftps:// for
-TLS; no user is anonymous). The password is asked for in a hidden field and only ever kept in memory, never on
-disk; the address is remembered for the next Ctrl+F while the program runs. The panel lists the server (MLSD,
-or LIST where a server has no MLSD), F5 copies down to the other panel and up from it, F6 moves up, F7 makes a
-directory there, Enter, F3 or F4 on a file opens a downloaded copy, and Ctrl+Shift+F disconnects, back to the
-last local directory. Renaming and deleting on a server come later. A job's transfers have a connection of their
-own, so the panel stays usable while a copy runs; listing a directory still waits for the server.
-`tests/FtpTests.kpp` runs against a real server when `KOVAREX_COMMANDER_FTP_TEST` names one.
+FTP and SFTP: Ctrl+F opens the list of saved connections, as in Total Commander: Enter or Connect connects the
+active panel, New connection, Edit, Duplicate and Delete change the list. A connection has a name, a protocol (FTP,
+FTPS, which is FTP with TLS, or SFTP, which is SSH), a host with an optional port, a user, a password and the
+directory to start in; a whole address pasted into its host fills in the rest. The list is
+`~/.config/kovarex-commander/connections.ini`; passwords are never written there but go to the desktop's keyring
+(the Secret Service, through libsecret), and only when the connection says so. A connection without a saved password
+asks for it. New URL connects once, without saving anything: `[ftp://, ftps:// or
+sftp://][user@]host[:port][/path]` (no protocol is FTP, no user is anonymous there).
+
+The panel lists the server (MLSD, or LIST where a server has no MLSD), F5 copies down to the other panel and up from
+it, F6 moves up, F7 makes a directory there, Enter, F3 or F4 on a file opens a downloaded copy, and Ctrl+Shift+F
+disconnects, back to the last local directory. Renaming and deleting on a server come later. A job's transfers have a
+connection of their own, so the panel stays usable while a copy runs; listing a directory still waits for the server.
+An FTP panel shows the login directory and what is in it; an SFTP one the whole server, starting in the login
+directory. SFTP checks the server's host key against `~/.ssh/known_hosts`: an unknown one is shown and added when
+accepted, a changed one is refused. Without a password it logs in with the SSH agent's keys or `~/.ssh/id_ed25519`,
+`id_ecdsa` or `id_rsa`.
+`tests/sftp-server.sh` runs the tests with a real SFTP server on this machine (OpenSSH's sshd, no root needed);
+`tests/FtpTests.kpp` runs against a real FTP server when `KOVAREX_COMMANDER_FTP_TEST` names one.
 
 Marking: Insert marks an entry (red) and moves down; Space marks it in place and counts a directory's size (on a
 worker thread, shown in the Size column); numpad + and - mark and unmark by pattern (`*.txt;*.md`), numpad *
@@ -96,8 +107,8 @@ removes the half-written copy. A copy keeps the source's permissions and modific
 
 Install [kpp](https://github.com/kovarex/kpp/releases) (on Linux it needs clang 19 or later and lld:
 `KPP_CLANG=/usr/bin/clang-19` when clang 19 is not the clang on the PATH), and on Linux GTK 4's development
-files, libarchive's and libcurl's (Arch: `gtk4`, `libarchive`, `curl`; Debian and Ubuntu: `libgtk-4-dev`,
-`libarchive-dev`, `libcurl4-openssl-dev`). In this directory:
+files, libarchive's, libcurl's and libsecret's (Arch: `gtk4`, `libarchive`, `curl`, `libsecret`; Debian and Ubuntu: `libgtk-4-dev`,
+`libarchive-dev`, `libcurl4-openssl-dev`, `libsecret-1-dev`). In this directory:
 
 ```
 kpp debug                                     # build (debug)
@@ -119,7 +130,7 @@ harmless, so the same command sets up another machine.
 ## Downloads
 
 The newest build is always the [latest release](https://github.com/kovarex/kovarex_commander/releases/latest):
-a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later, GTK 4.14, libarchive and libcurl).
+a zip and an installer for Windows, a tar.gz for Linux (x86-64, glibc 2.39 or later, GTK 4.14, libarchive, libcurl and libsecret).
 
 ## CI and releases
 

@@ -1,0 +1,107 @@
+requires config::platform == Platform::Linux;
+
+// Ctrl+F, Total Commander's "Connect to ftp server": the saved connections with the buttons beside them. Enter or
+// a double click connects, Escape closes; every button closes the list, and the commander opens it again once
+// the connection is edited. It deletes itself when closed.
+class GtkConnectionChooser
+{
+public:
+  GtkConnectionChooser(GtkWindow* parent, const std::Vector<Connection>& connections, usize current,
+                       std::Function<void(ConnectionAction, usize)> accept)
+    : accept(std::move(accept))
+  {
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_title((GtkWindow*)this.dialog, "Connect to server");
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 640, 380);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_add_css_class(box, "kc-dialog");
+
+    this.list = gtk_list_box_new();
+    gtk_widget_add_css_class(this.list, "kc-connections");
+    gtk_list_box_set_activate_on_single_click((GtkListBox*)this.list, 0);
+    GtkWidget* nothing = gtk_label_new("No connections yet: New connection makes one.");
+    gtk_widget_add_css_class(nothing, "dim-label");
+    gtk_list_box_set_placeholder((GtkListBox*)this.list, nothing);
+    for (const Connection& connection : connections)
+    {
+      GtkWidget* row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      GtkWidget* name = gtk_label_new(connection.name.c_str());
+      gtk_label_set_xalign((GtkLabel*)name, 0);
+      std::String server = connection.address.server();
+      GtkWidget* address = gtk_label_new(server.c_str());
+      gtk_label_set_xalign((GtkLabel*)address, 0);
+      gtk_label_set_ellipsize((GtkLabel*)address, PANGO_ELLIPSIZE_END);
+      gtk_widget_add_css_class(address, "dim-label");
+      gtk_box_append((GtkBox*)row, name);
+      gtk_box_append((GtkBox*)row, address);
+      gtk_list_box_append((GtkListBox*)this.list, row);
+    }
+    GtkWidget* scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child((GtkScrolledWindow*)scrolled, this.list);
+    gtk_scrolled_window_set_has_frame((GtkScrolledWindow*)scrolled, 1);
+    gtk_widget_set_hexpand(scrolled, 1);
+    gtk_box_append((GtkBox*)box, scrolled);
+
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    const char* labels[6] = {"_Connect", "_New connection...", "New _URL...", "_Edit...", "Du_plicate...", "_Delete"};
+    for (ConnectionAction action : ConnectionAction::values)
+    {
+      GtkWidget* button = gtk_button_new_with_mnemonic(labels[usize(action)]);
+      bool needsOne = action != ConnectionAction::New && action != ConnectionAction::NewUrl;
+      gtk_widget_set_sensitive(button, !needsOne || !connections.empty() ? 1 : 0);
+      if (action == ConnectionAction::Connect)
+        gtk_widget_add_css_class(button, "suggested-action");
+      GtkConnectionButton& data = this.buttons.emplace_back(&this, action);
+      gtkConnect(button, "clicked", (GCallback)gtkConnectionButtonClicked, &data);
+      gtk_box_append((GtkBox*)buttons, button);
+      if (action == ConnectionAction::New && connections.empty())
+        this.first = button;
+    }
+    GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+    gtk_widget_set_vexpand(cancel, 1);
+    gtk_widget_set_valign(cancel, GTK_ALIGN_END);
+    gtkConnect(cancel, "clicked", (GCallback)gtkConnectionChooserCancel, &this);
+    gtk_box_append((GtkBox*)buttons, cancel);
+    gtk_box_append((GtkBox*)box, buttons);
+    gtk_window_set_child((GtkWindow*)this.dialog, box);
+
+    gtkConnect(this.list, "row-activated", (GCallback)gtkConnectionActivated, &this);
+    gtkConnect(this.dialog, "destroy", (GCallback)gtkConnectionChooserDestroyed, &this);
+    GtkEventController* shortcuts = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut((GtkShortcutController*)shortcuts,
+                                         gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, (GdkModifierType)0),
+                                                          gtk_named_action_new("window.close")));
+    gtk_widget_add_controller(this.dialog, shortcuts);
+    gtk_window_present((GtkWindow*)this.dialog);
+    if (GtkListBoxRow* row = gtk_list_box_get_row_at_index((GtkListBox*)this.list, i32(current)))
+    {
+      gtk_list_box_select_row((GtkListBox*)this.list, row);
+      gtk_widget_grab_focus((GtkWidget*)row);
+    }
+    else if (this.first)
+      gtk_widget_grab_focus(this.first);
+  }
+
+  void chosen(ConnectionAction action)
+  {
+    GtkListBoxRow* row = gtk_list_box_get_selected_row((GtkListBox*)this.list);
+    if (!row && action != ConnectionAction::New && action != ConnectionAction::NewUrl)
+      return;
+    usize index = row ? usize(gtk_list_box_row_get_index(row)) : 0;
+    std::Function<void(ConnectionAction, usize)> callback = this.accept;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(action, index);
+  }
+
+  void cancelled() { gtk_window_destroy((GtkWindow*)this.dialog); }
+  void destroyed() { delete &this; }
+
+private:
+  std::Function<void(ConnectionAction, usize)> accept;
+  std::Deque<GtkConnectionButton> buttons; // the buttons' signals point at these
+  GtkWidget* dialog = nullptr;
+  GtkWidget* list = nullptr;
+  GtkWidget* first = nullptr; // focused when there is no connection to select
+};
