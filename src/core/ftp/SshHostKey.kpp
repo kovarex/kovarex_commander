@@ -49,9 +49,10 @@ struct SshHostKey
     this.changed = !match && !missing;
     if (match)
       return true;
-    // Raw, or base64 when no length is given (curl built with libssh, as Debian's).
+    // Raw, or base64 (curl built with libssh, as Debian's, gives that with its length, others with none). A raw key
+    // starts with the 4 byte length of its type's name, so with a zero, which base64 never has.
     std::String blob;
-    if (key.len != 0)
+    if (key.len != 0 && key.key[0] == 0)
       blob = std::String(std::StringView(key.key, key.len));
     else
     {
