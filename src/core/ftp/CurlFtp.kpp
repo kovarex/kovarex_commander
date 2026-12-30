@@ -316,29 +316,38 @@ public:
     return std::String();
   }
 
-  // On a job's thread (or Space's): a session of its own, never the panel's listings.
+  // A job's (or Space's) own connection and listings, never the panel's: one login for the whole job, however many
+  // files it has.
+  virtual std::SharedPtr<FileSystem> forJob() override
+  {
+    std::SharedPtr<FtpFileSystem> own = std::makeShared<FtpFileSystem>(this.address);
+    own->isJobs = true;
+    return own;
+  }
+
   virtual u64 sizeOf(const std::filesystem::path& inside) override
   {
-    FtpSession own(this.address);
-    std::Optional<FileEntry> entry = This::find(own, inside);
-    return entry ? This::sizeWith(own, inside, *entry) : 0;
+    if (!this.isJobs)
+      return this.forJob()->sizeOf(inside);
+    std::Optional<FileEntry> entry = this.find(inside);
+    return entry ? this.sizeWith(inside, *entry) : 0;
   }
 
   virtual void fetch(const std::filesystem::path& inside, const std::filesystem::path& target, FileJob& job) override
   {
-    FtpSession own(this.address);
-    std::Optional<FileEntry> entry = This::find(own, inside);
+    if (!this.isJobs)
+      return this.forJob()->fetch(inside, target, job);
+    std::Optional<FileEntry> entry = this.find(inside);
     if (!entry)
       throw std::RuntimeError(std::toString(inside.filename().string(), ": not on the server any more"));
-    This::fetchWith(own, inside, *entry, target, job);
+    this.fetchWith(inside, *entry, target, job);
   }
 
   virtual void store(const std::filesystem::path& local, const std::filesystem::path& inside, FileJob& job) override
   {
-    FtpSession own(this.address);
-    std::Vector<FileEntry> there;
-    own.list(inside.parent_path(), there);
-    This::storeWith(own, local, inside, there, job);
+    if (!this.isJobs)
+      return this.forJob()->store(local, inside, job);
+    this.storeWith(local, inside, this.listForPolicy(inside.parent_path(), job), job);
   }
 
   virtual std::String makeDirectory(const std::filesystem::path& inside) override
@@ -414,7 +423,7 @@ private:
     return std::Optional<FileEntry>();
   }
 
-  static std::Optional<FileEntry> find(FtpSession& session, const std::filesystem::path& inside)
+  std::Optional<FileEntry> find(const std::filesystem::path& inside)
   {
     if (inside.empty() || inside == ".")
     {
@@ -423,7 +432,7 @@ private:
       return top;
     }
     std::Vector<FileEntry> entries;
-    std::String error = session.list(inside.parent_path(), entries);
+    std::String error = this.list(inside.parent_path(), entries);
     if (!error.empty())
       throw std::RuntimeError(error);
     for (FileEntry& entry : entries)
@@ -432,20 +441,19 @@ private:
     return std::Optional<FileEntry>();
   }
 
-  static u64 sizeWith(FtpSession& session, const std::filesystem::path& inside, const FileEntry& entry)
+  u64 sizeWith(const std::filesystem::path& inside, const FileEntry& entry)
   {
     if (!entry.isDirectory)
       return entry.size;
     std::Vector<FileEntry> entries;
-    session.list(inside, entries);
+    this.list(inside, entries);
     u64 total = 0;
     for (const FileEntry& child : entries)
-      total += This::sizeWith(session, inside / child.name, child);
+      total += this.sizeWith(inside / child.name, child);
     return total;
   }
 
-  static void fetchWith(FtpSession& session, const std::filesystem::path& inside, const FileEntry& entry,
-                        const std::filesystem::path& target, FileJob& job)
+  void fetchWith(const std::filesystem::path& inside, const FileEntry& entry, const std::filesystem::path& target, FileJob& job)
   {
     if (job.cancelRequested.load())
       return;
@@ -455,35 +463,45 @@ private:
     {
       if (exists && !std::filesystem::is_directory(target, ignored))
       {
-        if (job.policy == ConflictPolicy::Skip)
-          return;
+        if (job.policy != ConflictPolicy::Overwrite)
+          return job.skip(this.sizeWith(inside, entry));
         std::filesystem::remove(target);
       }
       std::filesystem::create_directories(target);
       std::Vector<FileEntry> entries;
-      std::String error = session.list(inside, entries);
+      std::String error = this.list(inside, entries);
       if (!error.empty())
         throw std::RuntimeError(error);
       for (const FileEntry& child : entries)
-        This::fetchWith(session, inside / child.name, child, target / child.name, job);
+        this.fetchWith(inside / child.name, child, target / child.name, job);
       return;
     }
     if (exists)
     {
-      if (job.policy == ConflictPolicy::Skip)
-        return job.addDone(entry.size);
+      if (job.skips(entry.size, target))
+        return job.skip(entry.size);
       if (std::filesystem::is_directory(std::filesystem::symlink_status(target)))
         std::filesystem::remove_all(target);
       else
         std::filesystem::remove(target);
     }
-    job.beginFile(entry.name, target.string(), entry.size);
-    session.download(inside, target, job);
+    job.beginFile(this.title(inside), target.string(), entry.size);
+    this.session.download(inside, target, job);
+  }
+
+  // What is in a directory of the server, to tell what a copy there would overwrite. Without that nothing can be
+  // skipped, so a listing that fails ends the job, unless it overwrites (into a new directory, say).
+  std::Vector<FileEntry> listForPolicy(const std::filesystem::path& inside, const FileJob& job)
+  {
+    std::Vector<FileEntry> entries;
+    std::String error = this.list(inside, entries);
+    if (!error.empty() && job.policy != ConflictPolicy::Overwrite)
+      throw std::RuntimeError(std::toString(this.title(inside), ": ", error));
+    return entries;
   }
 
   // there: the entries of inside's directory on the server, for the conflict policy.
-  static void storeWith(FtpSession& session, const std::filesystem::path& local, const std::filesystem::path& inside,
-                        const std::Vector<FileEntry>& there, FileJob& job)
+  void storeWith(const std::filesystem::path& local, const std::filesystem::path& inside, const std::Vector<FileEntry>& there, FileJob& job)
   {
     if (job.cancelRequested.load())
       return;
@@ -496,32 +514,30 @@ private:
       std::Vector<FileEntry> inner;
       if (!existing)
       {
-        std::String error = session.makeDirectory(inside);
+        std::String error = this.session.makeDirectory(inside);
         if (!error.empty())
           throw std::RuntimeError(error);
       }
       else
-        session.list(inside, inner);
+        inner = this.listForPolicy(inside, job);
       for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(local))
-        This::storeWith(session, item.path(), inside / item.path().filename(), inner, job);
+        this.storeWith(item.path(), inside / item.path().filename(), inner, job);
       return;
     }
     if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(local)))
       return; // links, devices and pipes stay here
     u64 size = std::filesystem::file_size(local);
-    if (existing && job.policy == ConflictPolicy::Skip)
-    {
-      job.skippedItems.store(job.skippedItems.load() + 1);
-      return job.addDone(size);
-    }
-    job.beginFile(local.string(), inside.generic_string(), size);
-    session.upload(local, inside, job);
+    if (existing && job.skips(size, !existing->isDirectory, existing->size))
+      return job.skip(size);
+    job.beginFile(local.string(), this.title(inside), size);
+    this.session.upload(local, inside, job);
   }
 
   FtpAddress address;
   std::filesystem::path place;
   std::filesystem::path first; // start()
-  FtpSession session; // the panel's, on the UI thread
+  FtpSession session; // the panel's, on the UI thread, or a job's, on its worker
+  bool isJobs = false; // made by forJob()
   std::HashMap<std::String, std::Vector<FileEntry>> listings;
 };
 

@@ -32,6 +32,46 @@ suite FileJobs
     check(std::filesystem::file_size(this.root / "target" / "zeta.txt") == 7);
   }
 
+  test SkipsFilesOfTheSameSizeInsideDirectoriesToo : TemporaryTree
+  {
+    std::filesystem::create_directories(this.root / "target" / "alpha");
+    TemporaryTree::write(this.root / "alpha" / "cut.txt", "whole");
+    TemporaryTree::write(this.root / "alpha" / "missing.txt", "new");
+    TemporaryTree::write(this.root / "target" / "alpha" / "inner.txt", "y"); // as big as the source's "x"
+    TemporaryTree::write(this.root / "target" / "alpha" / "cut.txt", "who");
+    FileJob job(JobKind::Copy, Paths{this.root / "alpha"}, this.root / "target", ConflictPolicy::SkipSameSize);
+    job.run(noTrash);
+    require(job.error().empty(), job.error());
+    check(job.skippedFiles.load() == 1 && job.filesStarted.load() == 2);
+    check(job.totalBytes.load() == 8 && job.doneBytes.load() == 8 && job.totalFiles.load() == 2); // only what went
+    check(std::filesystem::file_size(this.root / "target" / "alpha" / "cut.txt") == 5);
+    std::InFileStream in((this.root / "target" / "alpha" / "inner.txt").string());
+    std::String line;
+    std::getline(in, line);
+    check(line == "y");
+  }
+
+  test NeverReplacesADirectoryByAFileWhenSkipping : TemporaryTree
+  {
+    std::filesystem::create_directories(this.root / "target" / "zeta.txt" / "kept");
+    FileJob job(JobKind::Copy, Paths{this.root / "zeta.txt", this.root / "Apple.md"}, this.root / "target",
+                ConflictPolicy::SkipSameSize);
+    job.run(noTrash);
+    check(std::filesystem::is_directory(this.root / "target" / "zeta.txt" / "kept"));
+    check(std::filesystem::exists(this.root / "target" / "Apple.md"));
+  }
+
+  test MoveKeepsASourceNotWhollyMoved : TemporaryTree
+  {
+    std::filesystem::create_directories(this.root / "target" / "alpha");
+    TemporaryTree::write(this.root / "target" / "alpha" / "inner.txt", "there");
+    TemporaryTree::write(this.root / "alpha" / "new.txt", "n");
+    FileJob job(JobKind::Move, Paths{this.root / "alpha"}, this.root / "target", ConflictPolicy::Skip);
+    job.run(noTrash);
+    check(std::filesystem::exists(this.root / "alpha" / "inner.txt")); // skipped: its only copy
+    check(std::filesystem::exists(this.root / "target" / "alpha" / "new.txt"));
+  }
+
   test MoveRenamesASingleSource : TemporaryTree
   {
     FileJob job(JobKind::Move, Paths{this.root / "zeta.txt"}, this.root / "omega.txt");

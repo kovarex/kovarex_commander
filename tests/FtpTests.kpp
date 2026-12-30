@@ -137,6 +137,18 @@ suite Sftp
     controller.handleKey(Key::Copy);
     check(std::filesystem::file_size(served / "pub" / "alpha" / "inner.txt") == 1);
 
+    // Again, with all that is there: only the file that differs goes.
+    commander.panel(Side::Right).selectAll();
+    TemporaryTree::write(served / "pub" / "zeta.txt", "cut");
+    window.answer.clear();
+    window.choice = 2;
+    controller.handleKey(Key::Copy);
+    check(window.choices == std::Vector<std::String>{"Overwrite all", "Skip all", "Skip same size"});
+    check(window.calls.back().find("skipped ") != std::String::npos, window.calls.back());
+    check(std::filesystem::file_size(served / "pub" / "zeta.txt") == 7);
+    window.choice = 0;
+    commander.panel(Side::Right).clearSelection();
+
     controller.handleKey(Key::Tab);
     window.answer = "a \"new\" one";
     controller.handleKey(Key::NewFolder);

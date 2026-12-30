@@ -217,8 +217,8 @@ private:
     u64 size = u64(std::max(i64(archive_entry_size(item)), i64(0)));
     if (std::filesystem::exists(std::filesystem::symlink_status(to, ignored)))
     {
-      if (job.policy == ConflictPolicy::Skip)
-        return job.addDone(size);
+      if (job.skips(size, to))
+        return job.skip(size);
       if (std::filesystem::is_directory(std::filesystem::symlink_status(to)))
         std::filesystem::remove_all(to);
       else

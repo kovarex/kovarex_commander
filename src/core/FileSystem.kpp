@@ -57,6 +57,10 @@ public:
   // Why an operation it has not got (a rename, a delete) is refused.
   virtual std::String unsupported() const { return std::toString(this.title(std::filesystem::path()), " is read-only"); }
 
+  // The place as one job's worker thread uses it, from its plan to its last file; none: this one, which any thread
+  // can use. A server gives one with a connection of its own, kept for the whole job.
+  virtual std::SharedPtr<FileSystem> forJob() { return std::SharedPtr<FileSystem>(); }
+
   // Listings kept from before are forgotten, for a reload.
   virtual void refresh() {}
 };
