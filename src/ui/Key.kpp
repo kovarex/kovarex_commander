@@ -38,5 +38,7 @@ enum class Key : u8
   NextMatch,       // Ctrl+Down: during a quick search
   PreviousMatch,   // Ctrl+Up
   DriveLeft,       // Alt+F1: the left panel's drive chosen from a list
-  DriveRight       // Alt+F2
+  DriveRight,      // Alt+F2
+  CommandLine,     // Left, Right: to the command line under the panels
+  NameToCommandLine // Ctrl+Enter: the name under the cursor added to it
 };

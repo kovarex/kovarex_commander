@@ -1,0 +1,110 @@
+requires config::platform == Platform::Linux;
+
+// Total Commander's command line under the panels: the active panel's directory and a line to type a command in.
+// Enter runs it in a terminal, Shift+Enter without one, Up and Down go through the commands run before (kept until
+// the program ends), Tab gives the keyboard back to the panel, Escape too, clearing the line.
+class GtkCommandLine
+{
+public:
+  GtkCommandLine(GtkCommanderWindow& owner) : owner(owner)
+  {
+    this.box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(this.box, "kc-command");
+    this.prompt = gtk_label_new(nullptr);
+    gtk_label_set_ellipsize((GtkLabel*)this.prompt, PANGO_ELLIPSIZE_START);
+    gtk_label_set_max_width_chars((GtkLabel*)this.prompt, 60);
+    gtk_box_append((GtkBox*)this.box, this.prompt);
+    this.entry = gtk_entry_new();
+    gtk_widget_set_hexpand(this.entry, 1);
+    gtk_widget_set_focus_on_click(this.entry, 1);
+    gtk_box_append((GtkBox*)this.box, this.entry);
+  }
+
+  void showDirectory(std::StringView directory)
+  {
+    std::String text = std::toString(directory, ">");
+    gtk_label_set_text((GtkLabel*)this.prompt, text.c_str());
+  }
+
+  // The keyboard goes to the line, text added at its end.
+  void edit(std::StringView text)
+  {
+    std::String all = this.text();
+    if (!text.empty() && !all.empty() && all.back() != ' ')
+      all << " ";
+    all << text;
+    gtk_entry_grab_focus_without_selecting((GtkEntry*)this.entry);
+    this.setText(all);
+  }
+
+  bool isFocused() const
+  {
+    GtkRoot* root = gtk_widget_get_root(this.entry);
+    GtkWidget* focus = root ? gtk_root_get_focus(root) : nullptr;
+    return focus && this.contains(focus);
+  }
+
+  bool contains(GtkWidget* widget) const { return widget == this.entry || gtk_widget_is_ancestor(widget, this.entry); }
+
+  // A key while the line has the keyboard: true when it was the line's own work, false for the text's keys.
+  bool keyPressed(u32 keyValue, GdkModifierType state)
+  {
+    if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) != 0)
+      return false;
+    switch (keyValue)
+    {
+      case GDK_KEY_Return, GDK_KEY_KP_Enter:
+        this.run((state & GDK_SHIFT_MASK) == 0);
+      case GDK_KEY_Up, GDK_KEY_KP_Up:
+        this.recall(-1);
+      case GDK_KEY_Down, GDK_KEY_KP_Down:
+        this.recall(1);
+      case GDK_KEY_Escape:
+        this.setText("");
+        this.recalled = this.history.size();
+        this.owner.focusPanel();
+      case GDK_KEY_Tab, GDK_KEY_ISO_Left_Tab:
+        this.owner.focusPanel();
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  GtkWidget* box = nullptr;
+
+private:
+  std::String text() const { return std::String(gtk_editable_get_text((GtkEditable*)this.entry)); }
+
+  void setText(const std::String& text)
+  {
+    gtk_editable_set_text((GtkEditable*)this.entry, text.c_str());
+    gtk_editable_set_position((GtkEditable*)this.entry, -1);
+  }
+
+  void run(bool inTerminal)
+  {
+    std::String command = this.text();
+    if (!command.empty() && (this.history.empty() || this.history.back() != command))
+      this.history.push_back(command);
+    this.recalled = this.history.size();
+    this.setText("");
+    this.owner.focusPanel();
+    this.owner.controller.runCommand(command, inTerminal);
+  }
+
+  // The command before or after the one shown; after the last one, an empty line.
+  void recall(i32 step)
+  {
+    if (step < 0 && this.recalled == 0 || step > 0 && this.recalled >= this.history.size())
+      return;
+    this.recalled = usize(i64(this.recalled) + step);
+    this.setText(this.recalled < this.history.size() ? this.history[this.recalled] : std::String());
+  }
+
+  GtkCommanderWindow& owner;
+  GtkWidget* prompt = nullptr;
+  GtkWidget* entry = nullptr;
+  std::Vector<std::String> history;
+  usize recalled = 0; // the command of the history shown; its size: none
+};

@@ -61,6 +61,12 @@ public:
       chosen(this.choice);
   }
 
+  virtual void editCommand(std::StringView text) override { this.calls.push_back(std::toString("command line ", text)); }
+  virtual void runCommand(const std::filesystem::path& directory, std::StringView command, bool inTerminal) override
+  {
+    this.calls.push_back(std::toString("run ", directory.filename().string(), " ", command, inTerminal ? " in a terminal" : ""));
+  }
+
   virtual void copyText(std::StringView text) override { this.clipboard = std::String(text); }
 
   virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
@@ -249,6 +255,43 @@ suite Controller
     check(window.calls[window.calls.size() - 2] == "row Left 4");
     controller.handleKey(Key::Quit);
     check(window.closed);
+  }
+
+  test CommandLineRunsInThePanelsDirectory : TemporaryTree
+  {
+    std::filesystem::create_directory(this.root / "with space");
+    Commander commander(this.root / "alpha", this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& left = commander.panel(Side::Left);
+    controller.handleKey(Key::CommandLine);
+    check(window.calls.back() == "command line ");
+    controller.runCommand(" git status ", true);
+    check(window.calls.back() == "run alpha git status in a terminal");
+    controller.runCommand("firefox .", false);
+    check(window.calls.back() == "run alpha firefox .");
+    controller.runCommand("cd ..", true);
+    check(left.getDirectory() == this.root);
+    left.moveCursorTo("with space");
+    controller.handleKey(Key::NameToCommandLine);
+    check(window.calls.back() == "command line 'with space' ");
+    controller.runCommand("cd 'with space'", true);
+    check(left.getDirectory() == this.root / "with space");
+    controller.runCommand("cd -", true);
+    check(left.getDirectory() == this.root);
+    controller.runCommand("cd missing", true);
+    check(left.getDirectory() == this.root && !left.error().empty());
+    controller.runCommand("cd alpha && ls", true); // a shell's work
+    check(window.calls.back().ends_with("cd alpha && ls in a terminal"));
+  }
+
+  test CommandTextQuotesAndFindsCd
+  {
+    check(CommandText::quoted("a.txt") == "a.txt" && CommandText::quoted("it's") == "'it'\\''s'");
+    check(CommandText::quoted("-rf") == "./'-rf'" && CommandText::quoted("$x") == "'$x'");
+    check(CommandText::changesTo("cd") == std::Optional<std::String>(std::String()));
+    check(CommandText::changesTo("cd a\\ b") == std::Optional<std::String>(std::String("a b")));
+    check(!CommandText::changesTo("cdrecord x") && !CommandText::changesTo("cd $HOME") && !CommandText::changesTo("cd 'a"));
   }
 
   test RightClickMenusCopyPathsAndOpenWith : TemporaryTree

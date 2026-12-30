@@ -211,3 +211,5 @@ extern "C" gint gtkApplicationsByName(gconstpointer a, gconstpointer b)
 {
   return g_utf8_collate(g_app_info_get_display_name((GAppInfo*)a), g_app_info_get_display_name((GAppInfo*)b));
 }
+
+extern "C" void gtkCommandEnded(GPid child, gint status, gpointer run) { ((GtkCommandRun*)run)->ended(child, status); }

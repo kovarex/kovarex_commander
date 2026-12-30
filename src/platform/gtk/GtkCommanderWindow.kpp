@@ -34,6 +34,8 @@ public:
     GtkWidget* layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append((GtkBox*)layout, panels);
     gtk_box_append((GtkBox*)layout, this.status);
+    this.commandLine = std::makeUnique<GtkCommandLine>(this);
+    gtk_box_append((GtkBox*)layout, this.commandLine->box);
     gtk_box_append((GtkBox*)layout, this.functionKeyBar());
     gtk_window_set_child((GtkWindow*)this.window, layout);
 
@@ -62,6 +64,7 @@ public:
     this.left->show();
     this.right->show();
     this.view(commander.activeSide()).setActive(true);
+    this.showCommandDirectory();
   }
 
   void run()
@@ -73,7 +76,11 @@ public:
     this.loop = nullptr;
   }
 
-  virtual void showPanel(Side side) override { this.view(side).show(); }
+  virtual void showPanel(Side side) override
+  {
+    this.view(side).show();
+    this.showCommandDirectory();
+  }
   virtual void showRow(Side side, usize row) override { this.view(side).showRow(row); }
   virtual void showCursor(Side side) override { this.view(side).showCursor(); }
   virtual usize pageRows(Side side) override { return this.view(side).pageRows(); }
@@ -82,6 +89,7 @@ public:
   {
     this.view(side.other()).setActive(false);
     this.view(side).setActive(true);
+    this.showCommandDirectory();
   }
 
   virtual void close() override
@@ -140,6 +148,23 @@ public:
   {
     std::String copy(text);
     gdk_clipboard_set_text(gtk_widget_get_clipboard(this.window), copy.c_str());
+  }
+
+  virtual void editCommand(std::StringView text) override { this.commandLine->edit(text); }
+
+  virtual void runCommand(const std::filesystem::path& directory, std::StringView command, bool inTerminal) override
+  {
+    GtkCommandRun::start(this, directory, command, inTerminal);
+  }
+
+  bool isTypingCommand() const { return this.commandLine && this.commandLine->isFocused(); }
+
+  // The keyboard back from the command line to the active panel's list.
+  void focusPanel()
+  {
+    GtkPanelView& panel = this.view(this.commander.activeSide());
+    panel.grabFocus();
+    panel.showCursor();
   }
 
   // GTK's own question dialog, its last button Cancel.
@@ -282,6 +307,9 @@ public:
     bool alt = (state & GDK_ALT_MASK) != 0;
     if ((state & GDK_SUPER_MASK) != 0 || this.left->isEditing() || this.right->isEditing())
       return false; // a name edited in place takes every key
+    bool functionKey = keyValue >= GDK_KEY_F1 && keyValue <= GDK_KEY_F12;
+    if (this.isTypingCommand() && !functionKey)
+      return this.commandLine->keyPressed(keyValue, state);
     this.left->cancelSlowClick();
     this.right->cancelSlowClick();
     std::Optional<Key> key = alt ? This::altKey(keyValue) :
@@ -298,7 +326,7 @@ public:
   // Text the input method made of what was typed (UTF-8): the quick search's.
   void textCommitted(const char* text)
   {
-    if (this.left->isEditing() || this.right->isEditing())
+    if (this.left->isEditing() || this.right->isEditing() || this.isTypingCommand())
       return;
     std::StringView typed(text ? text : "");
     for (char c : typed)
@@ -315,6 +343,8 @@ public:
     GtkWidget* picked = gtk_widget_pick(this.window, x, y, GTK_PICK_DEFAULT);
     this.left->endEditUnlessIn(picked);
     this.right->endEditUnlessIn(picked);
+    if (this.isTypingCommand() && !(picked && this.commandLine->contains(picked)))
+      this.focusPanel();
   }
 
   // --exit-after-first-frame: the second tick of the frame clock comes after the first frame was drawn.
@@ -330,6 +360,8 @@ public:
   CommanderController controller;
 
 private:
+  void showCommandDirectory() { this.commandLine->showDirectory(this.commander.activePanel().title()); }
+
   GtkPanelView& view(Side side) { return side == Side::Left ? *this.left : *this.right; }
 
   // An executable file that is a program: an ELF binary or a script ("#!"), not a document with its x bit on
@@ -357,6 +389,8 @@ private:
         return Key::Up;
       case GDK_KEY_Down, GDK_KEY_KP_Down:
         return Key::Down;
+      case GDK_KEY_Left, GDK_KEY_KP_Left, GDK_KEY_Right, GDK_KEY_KP_Right:
+        return Key::CommandLine;
       case GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up:
         return Key::PageUp;
       case GDK_KEY_Page_Down, GDK_KEY_KP_Page_Down:
@@ -477,6 +511,8 @@ private:
         return Key::Parent;
       case GDK_KEY_backslash:
         return Key::Root;
+      case GDK_KEY_Return, GDK_KEY_KP_Enter:
+        return Key::NameToCommandLine;
       case GDK_KEY_f, GDK_KEY_F:
         return Key::Connect;
       case GDK_KEY_Down, GDK_KEY_KP_Down:
@@ -495,10 +531,14 @@ private:
                            ".kc-job-percent { font-weight: bold; }\n"
                            ".kc-job-buttons { margin-top: 6px; }\n"
                            ".kc-drives row, .kc-connections row, .kc-menu row { padding: 3px 8px; }\n"
+                           ".kc-command { padding: 0 6px; }\n"
+                           ".kc-command entry { min-height: 0; padding: 2px 6px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"
                            " color: @theme_selected_fg_color; }\n"
+                           ".kc-panel.kc-active columnview > listview > row:selected {" // also while a command is typed
+                           " background: @theme_selected_bg_color; color: @theme_selected_fg_color; }\n"
                            ".kc-panel:not(.kc-active) columnview > listview > row:selected {"
                            " background: alpha(currentColor, 0.12); color: @theme_fg_color; }\n"
                            ".kc-marked { color: #e01b24; font-weight: bold; }\n"
@@ -509,6 +549,7 @@ private:
   GtkIMContext* input = nullptr; // the input method of typed text
   GtkWidget* window = nullptr;
   GtkWidget* status = nullptr;
+  std::UniquePtr<GtkCommandLine> commandLine;
   std::Deque<GtkFunctionKey> functionKeys; // the bar's buttons point at these
   std::UniquePtr<GtkPanelView> left;
   std::UniquePtr<GtkPanelView> right;

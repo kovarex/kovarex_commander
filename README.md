@@ -62,6 +62,13 @@ next and previous match. Every other key ends it and does its own work from wher
 PageDown, Enter into the directory found, Tab, the F keys. Names sort the same way, accents beside their letters
 (Čech between Cech and Cedr).
 
+The command line under the panels runs a command in the active panel's directory: Left or Right (or a click) goes to
+it, Ctrl+Enter adds the name under the cursor to it, quoted. Enter runs the command with your shell in a terminal
+window, which stays open until Enter so its output can be read; Shift+Enter runs it without a terminal, for programs
+with a window of their own. An empty line opens a terminal in the directory. `cd` moves the panel itself (`cd ..`,
+`cd ~/Work`, `cd -`). Up and Down bring back earlier commands, Tab returns to the panel, Escape clears the line first.
+The terminal is the desktop's (`xdg-terminal-exec`), else one that is installed.
+
 Archives are directories: Enter on a zip, 7z, rar, tar (gz, bz2, xz, zst), iso, cpio or cab opens it in the panel,
 `..` at its top leads back out, and a path can go inside one (`kovarex-commander ~/a.zip/docs`). F5 copies out of
 it, Space counts a directory's size in it, Enter, F3 or F4 on a file in it opens a copy taken to the temporary

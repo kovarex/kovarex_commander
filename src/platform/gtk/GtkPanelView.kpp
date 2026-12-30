@@ -180,9 +180,12 @@ public:
     this.updating = false;
     if (this.panel().getEntries().empty())
       return;
-    GtkListScrollFlags flags = this.active ? GTK_LIST_SCROLL_FOCUS : GTK_LIST_SCROLL_NONE;
+    // The keyboard stays in the command line while a command is typed, though the panel reloads.
+    GtkListScrollFlags flags = this.active && !this.owner.isTypingCommand() ? GTK_LIST_SCROLL_FOCUS : GTK_LIST_SCROLL_NONE;
     gtk_column_view_scroll_to((GtkColumnView*)this.view, u32(cursor), nullptr, flags, nullptr);
   }
+
+  void grabFocus() { gtk_widget_grab_focus(this.view); }
 
   void setActive(bool active)
   {
