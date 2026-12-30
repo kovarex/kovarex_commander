@@ -1,7 +1,7 @@
 requires config::platform == Platform::Linux;
 
 // A file job on its worker thread. The UI thread looks at it every 50 ms; a job still running after 300 ms
-// gets a progress window laid out as Total Commander's (the file's name, From, To, a bar for the file and one for the job,
+// gets a progress window laid out as Total Commander's (From, To, a bar for the file and one for the job,
 // bytes, files, speed and time; Background, Pause, Cancel), so a small copy
 // flashes nothing. The window is modal until Background (Total Commander's) makes it a window of its own
 // beside the commander, whose panels are the user's again; a queued job's window is that from the start.
@@ -92,13 +92,8 @@ private:
     u64 fileDone = this.job->fileDoneBytes.load();
     std::Pair<std::String, std::String> paths = this.job->currentPaths();
     bool copies = this.job->kind == JobKind::Copy || this.job->kind == JobKind::Move;
-    usize slash = paths.first.rfind('/');
-    std::String name = slash == std::String::npos ? paths.first : paths.first.substr(slash + 1);
-    if (copies && !this.job->planned.load())
-      name = "Counting the files...";
-    else if (copies && paths.first.empty())
-      name = "Comparing with the files there...";
-    gtk_label_set_text((GtkLabel*)this.nameLabel, name.c_str());
+    if (copies && paths.first.empty()) // no file yet
+      paths.first = this.job->planned.load() ? "Comparing with the files there..." : "Counting the files...";
     gtk_label_set_text((GtkLabel*)this.fromLabel, paths.first.c_str());
     gtk_label_set_text((GtkLabel*)this.toLabel, paths.second.c_str());
     f64 fileFraction = fileTotal > 0 ? std::min(f64(fileDone) / f64(fileTotal), 1.0) : 0.0;
@@ -220,13 +215,6 @@ private:
     GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(box, "kc-dialog");
 
-    // The file being copied, by its name alone: in a long path below it would be cut.
-    this.nameLabel = gtk_label_new(nullptr);
-    gtk_label_set_xalign((GtkLabel*)this.nameLabel, 0);
-    gtk_label_set_ellipsize((GtkLabel*)this.nameLabel, PANGO_ELLIPSIZE_MIDDLE);
-    gtk_widget_add_css_class(this.nameLabel, "kc-job-name");
-    gtk_box_append((GtkBox*)box, this.nameLabel);
-
     GtkWidget* paths = gtk_grid_new();
     gtk_grid_set_column_spacing((GtkGrid*)paths, 10);
     gtk_grid_set_row_spacing((GtkGrid*)paths, 2);
@@ -291,7 +279,6 @@ private:
   i64 pausedTotal = 0; // microseconds spent paused, left out of the speed and the time
   u32 titlePercent = 0;
   GtkWidget* dialog = nullptr;
-  GtkWidget* nameLabel = nullptr; // the file being worked on
   GtkWidget* fromLabel = nullptr;
   GtkWidget* toLabel = nullptr;
   GtkWidget* fileBar = nullptr; // the file being copied

@@ -100,8 +100,8 @@ on the name under the cursor (slower than a double click), edits the name in pla
 elsewhere renames, Escape keeps the old name. F7 makes a directory; F8
 or Delete moves to the desktop's trash, Shift+F8 or Shift+Delete deletes for good, each after a question. A
 copy, move or delete runs on a worker thread: the window stays responsive, a job longer than 300 ms shows its
-progress, and both panels reload when it ends. The progress window shows the name of the file being copied,
-where from and where to, with a bar of its own, a bar for the whole job, the bytes and files done of all, how many
+progress, and both panels reload when it ends. The progress window shows the file being copied ("from → to")
+with a bar of its own, a bar for the whole job, the bytes and files done of all, how many
 were skipped (those are not in the totals), the speed and the time left;
 files are copied in chunks of 1 MiB, so a big file moves the bars, and Cancel stops in the middle of one and
 removes the half-written copy. A copy keeps the source's permissions and modification time.
