@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Prints kovarex commander's version, worked out as kpp's is (kpp's docs/build.md, "Versions"):
 # MAJOR.MINOR.PATCH, where MAJOR.MINOR is the VERSION file at the repository's root, changed by hand
-# when kovarex decides, and PATCH is the number of commits on HEAD's first-parent history since the
-# commit that last changed VERSION. So the commit that changes VERSION is X.Y.0 and every later one
-# adds 1, with no file to edit. "+dirty" when a tracked file differs from HEAD (or VERSION is not
+# when kovarex decides, and PATCH is the number of commits in HEAD's history since the commit that last
+# changed VERSION: a merged branch's commits and the merge itself all count, as kpp's countSince
+# (build.kpp) counts them for --version. So the commit that changes VERSION is X.Y.0 and later ones
+# add to it, with no file to edit. "+dirty" when a tracked file differs from HEAD (or VERSION is not
 # committed yet). A shallow clone that may lack VERSION's last change is an error, never a guess
 # (a CI checkout needs fetch-depth: 0).
 set -euo pipefail
@@ -24,7 +25,7 @@ fi
 if [ -z "$base" ]; then
   patch=0
 else
-  patch=$(git -C "$root" rev-list --count --first-parent "$base..HEAD")
+  patch=$(git -C "$root" rev-list --count "$base..HEAD")
 fi
 version="$majorMinor.$patch"
 if [ -z "$base" ] || [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
