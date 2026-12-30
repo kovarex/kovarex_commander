@@ -11,12 +11,12 @@ public:
   // ~/.config/kovarex-commander/connections.ini, or %APPDATA%'s; empty when the system names no such directory.
   static std::filesystem::path defaultFile()
   {
-    const char* configuration = getenv("XDG_CONFIG_HOME");
+    const char* configuration = std::getenv("XDG_CONFIG_HOME");
     if (!configuration || configuration[0] == 0)
-      configuration = getenv("APPDATA");
+      configuration = std::getenv("APPDATA");
     if (configuration && configuration[0] != 0)
       return std::filesystem::path(configuration) / "kovarex-commander" / "connections.ini";
-    const char* home = getenv("HOME");
+    const char* home = std::getenv("HOME");
     if (!home || home[0] == 0)
       return std::filesystem::path();
     return std::filesystem::path(home) / ".config" / "kovarex-commander" / "connections.ini";
