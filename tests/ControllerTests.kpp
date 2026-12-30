@@ -53,6 +53,16 @@ public:
       chosen(this.choice);
   }
 
+  virtual void showMenu(Side side, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
+  {
+    this.choices = choices;
+    this.calls.push_back(std::toString("menu ", side));
+    if (!this.cancel)
+      chosen(this.choice);
+  }
+
+  virtual void copyText(std::StringView text) override { this.clipboard = std::String(text); }
+
   virtual void runJob(std::SharedPtr<FileJob> job, std::Function<void()> finished) override
   {
     job->run([](const std::filesystem::path&) { return std::String("no trash in tests"); });
@@ -97,6 +107,7 @@ public:
   bool queue = false; // askTarget answers with F2 Queue
   std::String secret; // what askSecret answers
   usize choice = 0;
+  std::String clipboard;
   std::Vector<std::String> choices; // what askChoice last offered
   std::Optional<ConnectionAction> action; // chooseConnection's
   usize connection = 0;
@@ -238,6 +249,39 @@ suite Controller
     check(window.calls[window.calls.size() - 2] == "row Left 4");
     controller.handleKey(Key::Quit);
     check(window.closed);
+  }
+
+  test RightClickMenusCopyPathsAndOpenWith : TemporaryTree
+  {
+    Commander commander(this.root, this.root / "alpha");
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    controller.pathMenu(Side::Right);
+    check(commander.activeSide() == Side::Right);
+    check(window.choices == std::Vector<std::String>{"Copy path"});
+    check(window.clipboard == (this.root / "alpha").string());
+
+    Panel& left = commander.panel(Side::Left);
+    usize file = left.getEntries().size() - 1;
+    std::String name = left.getEntries()[file].name;
+    window.choice = 2;
+    controller.rowMenu(Side::Left, file);
+    check(commander.activeSide() == Side::Left && left.getCursor() == file);
+    check(window.choices == std::Vector<std::String>{"Open", "Open with...", "Copy path"});
+    check(window.clipboard == (this.root / name).string());
+    window.choice = 1;
+    controller.rowMenu(Side::Left, file);
+    check(window.calls.back() == std::toString("open ", name, " ", OpenMode::With));
+
+    usize calls = window.calls.size();
+    controller.rowMenu(Side::Left, 0); // "..": no menu, the cursor only
+    for (usize i = calls; i < window.calls.size(); ++i)
+      check(!window.calls[i].starts_with("menu "));
+    left.moveCursorTo("alpha");
+    window.choice = 0;
+    controller.rowMenu(Side::Left, left.getCursor());
+    check(window.choices.size() == 2); // a directory has no "Open with..."
+    check(left.getDirectory() == this.root / "alpha");
   }
 
   test EnterOnFileOpensIt : TemporaryTree

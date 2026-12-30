@@ -185,6 +185,41 @@ public:
     this.enter(side);
   }
 
+  // A right click on the path above a list.
+  void pathMenu(Side side)
+  {
+    this.focus(side);
+    std::String path = this.commander.panel(side).title();
+    this.window.showMenu(side, std::Vector<std::String>{"Copy path"}, [&this, path](usize) { this.copyPath(path); });
+  }
+
+  // A right click on a row: the cursor goes there, and a menu for it opens (none for "..").
+  void rowMenu(Side side, usize row)
+  {
+    this.click(side, row);
+    const Panel& panel = this.commander.panel(side);
+    const FileEntry* entry = panel.current();
+    if (!entry || entry->isParentLink())
+      return;
+    std::Vector<std::String> choices{"Open"};
+    if (!entry->isDirectory)
+      choices.push_back("Open with...");
+    choices.push_back("Copy path");
+    usize copy = choices.size() - 1;
+    std::String name = entry->name;
+    std::String path = panel.titleOf(*entry);
+    this.window.showMenu(side, choices, [&this, side, name, path, copy](usize choice)
+    {
+      if (choice == copy)
+        return this.copyPath(path);
+      // The panel may have reloaded under the open menu: only the entry the menu was for is opened.
+      const FileEntry* current = this.commander.panel(side).current();
+      if (!current || current->name != name)
+        return this.window.showMessage(std::toString(name, " is not there any more"));
+      choice == 0 ? this.enter(side) : this.openCurrent(OpenMode::With);
+    });
+  }
+
   // A column header: the panel is sorted as the header now shows it.
   void sortBy(Side side, SortMode mode, bool descending)
   {
@@ -306,6 +341,12 @@ private:
     if (sources.size() == 1)
       return sources[0].filename().string();
     return std::toString(sources.size(), " items");
+  }
+
+  void copyPath(const std::String& path)
+  {
+    this.window.copyText(path);
+    this.window.showMessage(std::toString("copied to the clipboard: ", path));
   }
 
   void openCurrent(OpenMode mode)

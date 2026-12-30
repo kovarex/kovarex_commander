@@ -18,6 +18,7 @@ public:
     gtk_label_set_ellipsize((GtkLabel*)this.pathLabel, PANGO_ELLIPSIZE_START);
     gtk_widget_add_css_class(this.pathLabel, "kc-path");
     gtk_box_append((GtkBox*)this.box, this.pathLabel);
+    this.onRightClick(this.pathLabel, (GCallback)gtkPanelPathRightPressed);
 
     this.rows = gtk_string_list_new(nullptr);
     this.selection = gtk_single_selection_new((GListModel*)this.rows);
@@ -35,6 +36,7 @@ public:
     gtkConnect(press, "pressed", (GCallback)gtkPanelPressed, &this);
     gtkConnect(press, "released", (GCallback)gtkPanelReleased, &this);
     gtk_widget_add_controller(this.view, (GtkEventController*)press);
+    this.onRightClick(this.view, (GCallback)gtkPanelRightPressed);
     // Rows drag out to other programs (a file manager, a browser, Claude) as files.
     GtkDragSource* drag = gtk_drag_source_new();
     gtk_drag_source_set_actions(drag, GDK_ACTION_COPY);
@@ -327,6 +329,30 @@ public:
     this.slowClickTimer = g_timeout_add(u32(std::max(doubleClick, 100)) + 50, gtkPanelSlowClickDue, &this);
   }
 
+  // The right button on the list: a menu for the row there.
+  void rightPressed(f64 x, f64 y)
+  {
+    this.cancelSlowClick();
+    std::Optional<usize> row = this.rowAt(x, y);
+    if (!row)
+      return;
+    this.keepMenuPlace(this.view, x, y);
+    this.owner.controller.rowMenu(this.side, *row);
+  }
+
+  // The same on the path above it.
+  void pathRightPressed(f64 x, f64 y)
+  {
+    this.cancelSlowClick();
+    this.keepMenuPlace(this.pathLabel, x, y);
+    this.owner.controller.pathMenu(this.side);
+  }
+
+  void showMenu(const std::Vector<std::String>& choices, std::Function<void(usize)> chosen)
+  {
+    new GtkPopupMenu(this.box, this.menuX, this.menuY, this.view, choices, std::move(chosen));
+  }
+
   void slowClickDue()
   {
     this.slowClickTimer = 0;
@@ -449,6 +475,21 @@ public:
   GtkWidget* box = nullptr;
 
 private:
+  void onRightClick(GtkWidget* widget, GCallback pressed)
+  {
+    GtkGesture* press = gtk_gesture_click_new();
+    gtk_gesture_single_set_button((GtkGestureSingle*)press, GDK_BUTTON_SECONDARY);
+    gtkConnect(press, "pressed", pressed, &this);
+    gtk_widget_add_controller(widget, (GtkEventController*)press);
+  }
+
+  // Where a menu asked for now opens: (x, y) of widget, kept in the box's coordinates.
+  void keepMenuPlace(GtkWidget* widget, f64 x, f64 y)
+  {
+    if (!gtk_widget_translate_coordinates(widget, this.box, x, y, &this.menuX, &this.menuY))
+      this.menuX = this.menuY = 0;
+  }
+
   // GIO's monitor of the panel's directory (inotify on Linux), moved along when the panel changes directory.
   void watch(const std::filesystem::path& directory)
   {
@@ -526,8 +567,13 @@ private:
   {
     for (GtkWidget* widget = gtk_widget_pick(this.view, x, y, GTK_PICK_DEFAULT); widget && widget != this.view;
          widget = gtk_widget_get_parent(widget))
-      if (usize row = usize(g_object_get_data((GObject*)widget, "kc-row")); row > 0)
-        return usize(row - 1);
+    {
+      // The tag is on what is in a cell: beside it, the cell (or the row) is picked, whose first child leads to it.
+      GtkWidget* tagged = widget;
+      for (i32 depth = 0; tagged && depth < 3; ++depth, tagged = gtk_widget_get_first_child(tagged))
+        if (usize row = usize(g_object_get_data((GObject*)tagged, "kc-row")); row > 0)
+          return usize(row - 1);
+    }
     return std::nullopt;
   }
 
@@ -593,4 +639,6 @@ private:
   bool slowClickArmed = false; // a press on the cursor's name: its release starts the wait for a second click
   u32 slowClickTimer = 0;      // that wait (a GLib source), 0 when none
   usize slowClickRow = 0;      // the row it is for
+  f64 menuX = 0; // where the last right click was, in the box
+  f64 menuY = 0;
 };

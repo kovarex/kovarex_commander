@@ -131,6 +131,17 @@ public:
     new GtkConnectionForm((GtkWindow*)this.window, title, initial, std::move(accept));
   }
 
+  virtual void showMenu(Side side, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
+  {
+    this.view(side).showMenu(choices, std::move(chosen));
+  }
+
+  virtual void copyText(std::StringView text) override
+  {
+    std::String copy(text);
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(this.window), copy.c_str());
+  }
+
   // GTK's own question dialog, its last button Cancel.
   virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
   {
@@ -200,6 +211,14 @@ public:
   // ~/.config/mimeapps.list), F4's in text/plain's. Launching does not wait for the application.
   virtual void openFile(const std::filesystem::path& file, OpenMode mode) override
   {
+    if (mode == OpenMode::With)
+    {
+      new GtkApplicationChooser((GtkWindow*)this.window, file, [&this, file](GAppInfo* application)
+      {
+        this.openWith(file, application);
+      });
+      return;
+    }
     GError* error = nullptr;
     std::String path = file.string();
     GFile* gfile = g_file_new_for_path(path.c_str());
@@ -207,15 +226,13 @@ public:
     if (mode == OpenMode::Edit)
     {
       GAppInfo* editor = g_app_info_get_default_for_type("text/plain", 0);
+      g_object_unref(context);
+      g_object_unref(gfile);
       if (!editor)
-        this.showMessage("no application is associated with text/plain");
-      else
-      {
-        GList* files = g_list_append(nullptr, gfile);
-        g_app_info_launch(editor, files, context, &error);
-        g_list_free(files);
-        g_object_unref(editor);
-      }
+        return this.showMessage("no application is associated with text/plain");
+      this.openWith(file, editor);
+      g_object_unref(editor);
+      return;
     }
     else if (This::isProgram(file))
     {
@@ -229,15 +246,32 @@ public:
       g_app_info_launch_default_for_uri(uri, context, &error);
       g_free(uri);
     }
-    if (error)
-    {
-      this.showMessage(std::toString(file.filename().string(), ": ", error->message));
-      g_error_free(error);
-    }
-    else
-      this.showMessage(std::toString("opened ", file.filename().string()));
+    this.showOpened(file, error);
     g_object_unref(context);
     g_object_unref(gfile);
+  }
+
+  void openWith(const std::filesystem::path& file, GAppInfo* application)
+  {
+    GError* error = nullptr;
+    std::String path = file.string();
+    GFile* gfile = g_file_new_for_path(path.c_str());
+    GAppLaunchContext* context = (GAppLaunchContext*)gdk_display_get_app_launch_context(gdk_display_get_default());
+    GList* files = g_list_append(nullptr, gfile);
+    g_app_info_launch(application, files, context, &error);
+    g_list_free(files);
+    this.showOpened(file, error);
+    g_object_unref(context);
+    g_object_unref(gfile);
+  }
+
+  // What came of opening a file, in the status bar; the error is freed.
+  void showOpened(const std::filesystem::path& file, GError* error)
+  {
+    std::String name = file.filename().string();
+    this.showMessage(error ? std::toString(name, ": ", error->message) : std::toString("opened ", name));
+    if (error)
+      g_error_free(error);
   }
 
   // The commander's keys; every other key (and any with Super) goes on to GTK, a printable one to the input
@@ -460,7 +494,7 @@ private:
                            ".kc-job-bar > trough, .kc-job-bar > trough > progress { min-height: 22px; }\n"
                            ".kc-job-percent { font-weight: bold; }\n"
                            ".kc-job-buttons { margin-top: 6px; }\n"
-                           ".kc-drives row, .kc-connections row { padding: 3px 8px; }\n"
+                           ".kc-drives row, .kc-connections row, .kc-menu row { padding: 3px 8px; }\n"
                            ".kc-function-keys button { padding: 2px 4px; min-height: 0; }\n"
                            ".kc-panel columnview > listview > row > cell { padding: 1px 6px; }\n"
                            ".kc-panel.kc-active .kc-path { background: @theme_selected_bg_color;"

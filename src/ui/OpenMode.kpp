@@ -1,6 +1,8 @@
-// How a file is opened by the system: Enter and F3 with its own application, F4 in the text editor.
+// How a file is opened by the system: Enter and F3 with its own application, F4 in the text editor, the
+// right-click menu's "Open with..." in one the user picks.
 enum class OpenMode : u8
 {
   Default,
-  Edit
+  Edit,
+  With
 };

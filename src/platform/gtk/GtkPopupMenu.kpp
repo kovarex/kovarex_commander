@@ -1,0 +1,63 @@
+requires config::platform == Platform::Linux;
+
+// A right click's menu: a popover at the pointer with a line for each choice. A click or Enter picks one, Escape or
+// a click elsewhere closes it. It deletes itself when closed.
+class GtkPopupMenu
+{
+public:
+  // x and y: where in parent; focus: the widget that has the keyboard again afterwards.
+  GtkPopupMenu(GtkWidget* parent, f64 x, f64 y, GtkWidget* focus, const std::Vector<std::String>& choices,
+               std::Function<void(usize)> accept)
+    : accept(std::move(accept))
+    , focus(focus)
+  {
+    this.popover = gtk_popover_new();
+    gtk_popover_set_position((GtkPopover*)this.popover, GTK_POS_BOTTOM);
+    gtk_popover_set_has_arrow((GtkPopover*)this.popover, 0);
+    gtk_widget_set_halign(this.popover, GTK_ALIGN_START); // its corner at the pointer
+    gtk_widget_set_parent(this.popover, parent);
+    GdkRectangle at = {i32(x), i32(y), 1, 1};
+    gtk_popover_set_pointing_to((GtkPopover*)this.popover, &at);
+    GtkWidget* list = gtk_list_box_new();
+    gtk_widget_add_css_class(list, "kc-menu");
+    for (const std::String& choice : choices)
+    {
+      GtkWidget* label = gtk_label_new(choice.c_str());
+      gtk_label_set_xalign((GtkLabel*)label, 0);
+      gtk_list_box_append((GtkListBox*)list, label);
+    }
+    gtk_popover_set_child((GtkPopover*)this.popover, list);
+    gtkConnect(list, "row-activated", (GCallback)gtkPopupMenuChosen, &this);
+    gtkConnect(this.popover, "closed", (GCallback)gtkPopupMenuClosed, &this);
+    gtk_popover_popup((GtkPopover*)this.popover);
+    if (GtkListBoxRow* first = gtk_list_box_get_row_at_index((GtkListBox*)list, 0))
+    {
+      gtk_list_box_select_row((GtkListBox*)list, first);
+      gtk_widget_grab_focus((GtkWidget*)first);
+    }
+  }
+
+  void chosen(i32 index)
+  {
+    this.picked = usize(index);
+    gtk_popover_popdown((GtkPopover*)this.popover); // closed() follows
+  }
+
+  // It goes once GTK is done with its signal, then the pick is handed on.
+  void closed() { g_idle_add(gtkPopupMenuGone, &this); }
+
+  void gone()
+  {
+    gtk_widget_unparent(this.popover);
+    gtk_widget_grab_focus(this.focus);
+    if (this.picked)
+      this.accept(*this.picked);
+    delete &this;
+  }
+
+private:
+  std::Function<void(usize)> accept;
+  std::Optional<usize> picked;
+  GtkWidget* focus = nullptr;
+  GtkWidget* popover = nullptr;
+};

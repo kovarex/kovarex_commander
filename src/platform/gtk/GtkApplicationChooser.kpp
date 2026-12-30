@@ -1,0 +1,212 @@
+requires config::platform == Platform::Linux;
+
+// "Open with...": the installed applications that take files, the file type's default first, then the others that
+// say they open the type, then the rest by name. Typing filters the list, Up and Down move in it, Enter or a double
+// click opens the file, Escape closes. It deletes itself when closed.
+class GtkApplicationChooser
+{
+public:
+  GtkApplicationChooser(GtkWindow* parent, const std::filesystem::path& file, std::Function<void(GAppInfo*)> accept)
+    : accept(std::move(accept))
+  {
+    this.collect(This::typeOf(file));
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    std::String title = std::toString("Open ", file.filename().string(), " with");
+    gtk_window_set_title((GtkWindow*)this.dialog, title.c_str());
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 460, 480);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(box, "kc-dialog");
+    GtkWidget* heading = gtk_label_new(title.c_str());
+    gtk_label_set_xalign((GtkLabel*)heading, 0);
+    gtk_label_set_ellipsize((GtkLabel*)heading, PANGO_ELLIPSIZE_MIDDLE);
+    gtk_box_append((GtkBox*)box, heading);
+    this.filter = gtk_entry_new();
+    gtk_entry_set_placeholder_text((GtkEntry*)this.filter, "Type to search");
+    gtk_box_append((GtkBox*)box, this.filter);
+
+    this.list = gtk_list_box_new();
+    gtk_widget_add_css_class(this.list, "kc-connections");
+    gtk_list_box_set_activate_on_single_click((GtkListBox*)this.list, 0);
+    for (usize i = 0; i < this.applications.size(); ++i)
+    {
+      GAppInfo* application = this.applications[i];
+      GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      GtkWidget* icon = gtk_image_new();
+      gtk_image_set_pixel_size((GtkImage*)icon, 24);
+      if (GIcon* own = g_app_info_get_icon(application))
+        gtk_image_set_from_gicon((GtkImage*)icon, own);
+      gtk_box_append((GtkBox*)row, icon);
+      GtkWidget* name = gtk_label_new(g_app_info_get_display_name(application));
+      gtk_label_set_xalign((GtkLabel*)name, 0);
+      gtk_label_set_ellipsize((GtkLabel*)name, PANGO_ELLIPSIZE_END);
+      gtk_widget_set_hexpand(name, 1);
+      gtk_box_append((GtkBox*)row, name);
+      if (i < this.recommended)
+      {
+        GtkWidget* note = gtk_label_new(i == 0 && this.hasDefault ? "default" : "recommended");
+        gtk_widget_add_css_class(note, "dim-label");
+        gtk_box_append((GtkBox*)row, note);
+      }
+      gtk_list_box_append((GtkListBox*)this.list, row);
+    }
+    this.scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child((GtkScrolledWindow*)this.scrolled, this.list);
+    gtk_scrolled_window_set_has_frame((GtkScrolledWindow*)this.scrolled, 1);
+    gtk_widget_set_vexpand(this.scrolled, 1);
+    gtk_box_append((GtkBox*)box, this.scrolled);
+
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+    gtkConnect(cancel, "clicked", (GCallback)gtkApplicationChooserCancel, &this);
+    this.open = gtk_button_new_with_label("Open");
+    gtk_widget_add_css_class(this.open, "suggested-action");
+    gtkConnect(this.open, "clicked", (GCallback)gtkApplicationChooserAccept, &this);
+    gtk_box_append((GtkBox*)buttons, cancel);
+    gtk_box_append((GtkBox*)buttons, this.open);
+    gtk_box_append((GtkBox*)box, buttons);
+    gtk_window_set_child((GtkWindow*)this.dialog, box);
+
+    gtkConnect(this.filter, "changed", (GCallback)gtkApplicationChooserFiltered, &this);
+    gtkConnect(this.filter, "activate", (GCallback)gtkApplicationChooserAccept, &this);
+    gtkConnect(this.list, "row-activated", (GCallback)gtkApplicationActivated, &this);
+    gtkConnect(this.dialog, "destroy", (GCallback)gtkApplicationChooserDestroyed, &this);
+    GtkEventController* keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    gtkConnect(keys, "key-pressed", (GCallback)gtkApplicationChooserKey, &this);
+    gtk_widget_add_controller(this.dialog, keys);
+    this.filtered();
+    gtk_widget_grab_focus(this.filter);
+    gtk_window_present((GtkWindow*)this.dialog);
+  }
+
+  ~GtkApplicationChooser()
+  {
+    for (GAppInfo* application : this.applications)
+      g_object_unref(application);
+  }
+
+  // The filter's text changed: the rows it matches (the start of any word, accents ignored), the first selected.
+  void filtered()
+  {
+    const char* text = gtk_editable_get_text((GtkEditable*)this.filter);
+    for (usize i = 0; i < this.applications.size(); ++i)
+    {
+      bool matches = text[0] == 0 || g_str_match_string(text, g_app_info_get_display_name(this.applications[i]), 1) != 0;
+      gtk_widget_set_visible((GtkWidget*)this.row(i), matches ? 1 : 0);
+    }
+    gtk_list_box_unselect_all((GtkListBox*)this.list);
+    this.select(0, 1);
+    gtk_widget_set_sensitive(this.open, gtk_list_box_get_selected_row((GtkListBox*)this.list) ? 1 : 0);
+  }
+
+  bool keyPressed(u32 keyValue)
+  {
+    GtkListBoxRow* selected = gtk_list_box_get_selected_row((GtkListBox*)this.list);
+    i32 index = selected ? gtk_list_box_row_get_index(selected) : -1;
+    switch (keyValue)
+    {
+      case GDK_KEY_Escape:
+        this.cancelled();
+      case GDK_KEY_Down, GDK_KEY_KP_Down:
+        this.select(index + 1, 1);
+      case GDK_KEY_Up, GDK_KEY_KP_Up:
+        this.select(index - 1, -1);
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  void accepted()
+  {
+    GtkListBoxRow* row = gtk_list_box_get_selected_row((GtkListBox*)this.list);
+    if (!row)
+      return;
+    GAppInfo* application = this.applications[usize(gtk_list_box_row_get_index(row))];
+    g_object_ref(application);
+    std::Function<void(GAppInfo*)> callback = this.accept;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(application);
+    g_object_unref(application);
+  }
+
+  void cancelled() { gtk_window_destroy((GtkWindow*)this.dialog); }
+  void destroyed() { delete &this; }
+
+private:
+  // The file's type as the desktop sees it (its name, and its first bytes where the name does not say).
+  static std::String typeOf(const std::filesystem::path& file)
+  {
+    std::String path = file.string();
+    GFile* gfile = g_file_new_for_path(path.c_str());
+    GFileInfo* info = g_file_query_info(gfile, "standard::content-type", G_FILE_QUERY_INFO_NONE, nullptr, nullptr);
+    g_object_unref(gfile);
+    const char* type = info ? g_file_info_get_content_type(info) : nullptr;
+    std::String result = type ? type : "application/octet-stream";
+    if (info)
+      g_object_unref(info);
+    return result;
+  }
+
+  void collect(const std::String& type)
+  {
+    if (GAppInfo* own = g_app_info_get_default_for_type(type.c_str(), 0))
+    {
+      this.applications.push_back(own);
+      this.hasDefault = true;
+    }
+    this.take(g_app_info_get_recommended_for_type(type.c_str()));
+    this.recommended = this.applications.size();
+    this.take(g_list_sort(g_app_info_get_all(), (GCompareFunc)gtkApplicationsByName));
+  }
+
+  // The applications of a list (which is freed) that take files and are not there yet.
+  void take(GList* list)
+  {
+    for (GList* item = list; item; item = item->next)
+    {
+      GAppInfo* application = (GAppInfo*)item->data;
+      bool takesFiles = g_app_info_supports_files(application) || g_app_info_supports_uris(application);
+      bool known = false;
+      for (GAppInfo* other : this.applications)
+        known = known || g_app_info_equal(other, application);
+      if (takesFiles && !known && g_app_info_should_show(application))
+        this.applications.push_back(application);
+      else
+        g_object_unref(application);
+    }
+    g_list_free(list);
+  }
+
+  GtkListBoxRow* row(usize index) { return gtk_list_box_get_row_at_index((GtkListBox*)this.list, i32(index)); }
+
+  // The first row shown from index on, in the direction of step, selected and scrolled to; none: nothing changes.
+  void select(i32 index, i32 step)
+  {
+    for (; index >= 0 && index < i32(this.applications.size()); index += step)
+    {
+      GtkListBoxRow* row = this.row(usize(index));
+      if (!gtk_widget_get_visible((GtkWidget*)row))
+        continue;
+      gtk_list_box_select_row((GtkListBox*)this.list, row);
+      graphene_rect_t bounds = {};
+      if (gtk_widget_compute_bounds((GtkWidget*)row, this.list, &bounds) && bounds.size.height > 0)
+        gtk_adjustment_clamp_page(gtk_scrolled_window_get_vadjustment((GtkScrolledWindow*)this.scrolled),
+                                  bounds.origin.y, bounds.origin.y + bounds.size.height);
+      return;
+    }
+  }
+
+  std::Function<void(GAppInfo*)> accept;
+  std::Vector<GAppInfo*> applications; // one per row, a reference each
+  usize recommended = 0;               // how many of them, the first ones, open the file's type
+  bool hasDefault = false;             // the first is the type's default
+  GtkWidget* dialog = nullptr;
+  GtkWidget* filter = nullptr;
+  GtkWidget* list = nullptr;
+  GtkWidget* scrolled = nullptr;
+  GtkWidget* open = nullptr;
+};

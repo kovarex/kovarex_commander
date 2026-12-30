@@ -175,3 +175,39 @@ extern "C" void gtkConnectionChooserDestroyed(GtkWidget*, gpointer chooser) { ((
 extern "C" void gtkConnectionFormAccept(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->accepted(); }
 extern "C" void gtkConnectionFormCancel(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->cancelled(); }
 extern "C" void gtkConnectionFormDestroyed(GtkWidget*, gpointer form) { ((GtkConnectionForm*)form)->destroyed(); }
+
+extern "C" void gtkPanelRightPressed(GtkGestureClick*, gint, gdouble x, gdouble y, gpointer view)
+{
+  ((GtkPanelView*)view)->rightPressed(x, y);
+}
+extern "C" void gtkPanelPathRightPressed(GtkGestureClick*, gint, gdouble x, gdouble y, gpointer view)
+{
+  ((GtkPanelView*)view)->pathRightPressed(x, y);
+}
+extern "C" void gtkPopupMenuChosen(GtkListBox*, GtkListBoxRow* row, gpointer menu)
+{
+  ((GtkPopupMenu*)menu)->chosen(gtk_list_box_row_get_index(row));
+}
+extern "C" void gtkPopupMenuClosed(GtkPopover*, gpointer menu) { ((GtkPopupMenu*)menu)->closed(); }
+extern "C" gboolean gtkPopupMenuGone(gpointer menu)
+{
+  ((GtkPopupMenu*)menu)->gone();
+  return 0;
+}
+
+extern "C" void gtkApplicationChooserAccept(GtkWidget*, gpointer chooser) { ((GtkApplicationChooser*)chooser)->accepted(); }
+extern "C" void gtkApplicationActivated(GtkListBox*, GtkListBoxRow*, gpointer chooser)
+{
+  ((GtkApplicationChooser*)chooser)->accepted();
+}
+extern "C" void gtkApplicationChooserFiltered(GtkEditable*, gpointer chooser) { ((GtkApplicationChooser*)chooser)->filtered(); }
+extern "C" void gtkApplicationChooserCancel(GtkWidget*, gpointer chooser) { ((GtkApplicationChooser*)chooser)->cancelled(); }
+extern "C" void gtkApplicationChooserDestroyed(GtkWidget*, gpointer chooser) { ((GtkApplicationChooser*)chooser)->destroyed(); }
+extern "C" gboolean gtkApplicationChooserKey(GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer chooser)
+{
+  return ((GtkApplicationChooser*)chooser)->keyPressed(key) ? 1 : 0;
+}
+extern "C" gint gtkApplicationsByName(gconstpointer a, gconstpointer b)
+{
+  return g_utf8_collate(g_app_info_get_display_name((GAppInfo*)a), g_app_info_get_display_name((GAppInfo*)b));
+}

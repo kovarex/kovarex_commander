@@ -41,7 +41,10 @@ Keys: arrows, PageUp/PageDown, Home/End move the cursor; Enter opens a directory
 Ctrl+PageUp goes up, Ctrl+\\ to the root; Alt+Left and Alt+Right go back and forward through the directories
 the panel showed; Tab switches panels, Ctrl+U swaps them; Ctrl+H hides or shows hidden files; Ctrl+R reloads
 (a panel also reloads by itself when its directory changes on disk); F10 or Ctrl+Q quits. Clicking a column
-header sorts by it, a double click opens.
+header sorts by it, a double click opens. A right click on the path above a panel offers Copy path (to the clipboard;
+on a server the whole address, without the password). A right click on an entry offers Open, Copy path and, for a file,
+Open with..., which lists the installed applications: the type's default and the recommended ones first, typing
+filters them.
 
 As in Total Commander, the line above each panel names its drive and its free space ("[USB DISK]  12 345 678 k
 of 31 250 000 k free": a USB stick's label as the desktop knows it, else the mount point), an archive's name and

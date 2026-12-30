@@ -9,8 +9,8 @@ public:
   virtual void showActive(Side side) = 0;          // the focus went to this panel
   virtual usize pageRows(Side side) = 0;           // how many rows PageUp and PageDown move
   virtual void close() = 0;
-  // The system opens the file: its associated application (a program runs), or the text editor. A failure
-  // is the window's to show.
+  // The system opens the file: its associated application (a program runs), the text editor, or one the
+  // window asks the user for. A failure is the window's to show.
   virtual void openFile(const std::filesystem::path& file, OpenMode mode) = 0;
   virtual void showMessage(std::StringView text) = 0; // a line in the status bar until the next key
   // A question with a line of text to edit (a target path, a new name); accept is not called on cancel.
@@ -24,6 +24,9 @@ public:
   virtual void askSecret(std::StringView title, std::Function<void(std::String)> accept) = 0;
   // A question answered by one of the choices, the index of which goes to chosen; a cancel calls nothing.
   virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) = 0;
+  // A right click's menu, at the pointer over this panel; chosen gets the choice's index, a cancel calls nothing.
+  virtual void showMenu(Side side, std::Vector<std::String> choices, std::Function<void(usize)> chosen) = 0;
+  virtual void copyText(std::StringView text) = 0; // to the clipboard
   // Ctrl+F: the saved connections, the one named current under the cursor; chosen gets the button pressed and
   // the connection's index (0 with none), and is not called when the list is just closed.
   virtual void chooseConnection(const std::Vector<Connection>& connections, usize current,
