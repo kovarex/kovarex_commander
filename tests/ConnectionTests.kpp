@@ -1,0 +1,97 @@
+test Connection makeConnection(std::StringView name, std::StringView address)
+{
+  Connection connection;
+  connection.name = std::String(name);
+  connection.address = *FtpAddress::parse(address);
+  return connection;
+}
+
+// Ctrl+F's saved connections: their file, the addresses the form makes, and what the list's buttons do.
+suite Connections
+{
+  test SftpAddresses
+  {
+    std::Optional<FtpAddress> address = FtpAddress::parse("sftp://me@ssh.example.net/home/public/");
+    require(address.hasValue());
+    check(address->protocol == FtpProtocol::Sftp && address->port == 22 && address->user == "me");
+    check(address->host == "ssh.example.net" && address->path == "home/public");
+    check(address->server() == "sftp://me@ssh.example.net");
+    check(FtpAddress::parse("sftp://me@host:2222")->server() == "sftp://me@host:2222");
+    check(!FtpAddress::parse("sftp://host")->isAnonymous());
+  }
+
+  test TheFormsAddress
+  {
+    check(!FtpAddress::fromForm(FtpProtocol::Sftp, "", "me", "").hasValue());
+    std::Optional<FtpAddress> absolute = FtpAddress::fromForm(FtpProtocol::Sftp, "host:2222", "me", "/home/public/");
+    check(absolute->path == "home/public" && absolute->port == 2222 && absolute->user == "me");
+    check(FtpAddress::fromForm(FtpProtocol::Sftp, "host", "me", "sites")->path == "~/sites");
+    check(FtpAddress::fromForm(FtpProtocol::Ftp, "host", "me", "/pub")->path == "pub");
+    std::Optional<FtpAddress> pasted = FtpAddress::fromForm(FtpProtocol::Ftp, "sftp://you@host/x", "", "");
+    check(pasted->protocol == FtpProtocol::Sftp && pasted->user == "you" && pasted->path == "x");
+  }
+
+  test AreKeptInAFileWithoutPasswords : TemporaryTree
+  {
+    std::filesystem::path file = this.root / "configuration" / "connections.ini";
+    Connection web = makeConnection("My web [x]", "sftp://me:secret@ssh.example.net:2222/home/public");
+    Connection plain = makeConnection("Plain", "ftp://ftp.example.org");
+    plain.savePassword = false;
+    ConnectionStore store(file);
+    check(store.load().empty());
+    check(store.save(std::Vector<Connection>{web, plain}).empty());
+
+    ConnectionStore again(file);
+    const std::Vector<Connection>& read = again.load();
+    require(read.size() == 2);
+    check(read[0].name == "My web [x]" && read[0].savePassword);
+    check(read[0].address.server() == "sftp://me@ssh.example.net:2222" && read[0].address.path == "home/public");
+    check(read[0].address.password.empty());
+    check(read[1].address.server() == "ftp://ftp.example.org" && !read[1].savePassword);
+    check(ConnectionStore::format(read).find("secret") == std::String::npos);
+  }
+
+  test AreMadeEditedDuplicatedAndDeleted : TemporaryTree
+  {
+    std::SharedPtr<ConnectionStore> store = std::makeShared<ConnectionStore>(this.root / "connections.ini");
+    Commander commander(this.root, this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window, store);
+
+    window.action = ConnectionAction::New;
+    window.form = makeConnection("Web", "sftp://me:secret@host/www");
+    controller.handleKey(Key::Connect);
+    require(store->load().size() == 1);
+    check(store->load()[0].name == "Web");
+    check(store->password("sftp://me@host") == std::Optional<std::String>("secret"));
+    check(window.calls.back() == "connections 1 0"); // the list again
+
+    // Edited to another user, no password typed: the old user's password goes.
+    window.action = ConnectionAction::Edit;
+    window.form = makeConnection("Web", "sftp://you@host/www");
+    controller.handleKey(Key::Connect);
+    require(store->load().size() == 1);
+    check(store->load()[0].address.user == "you");
+    check(!store->password("sftp://me@host").hasValue());
+
+    store->savePassword("sftp://you@host", "kept");
+    window.action = ConnectionAction::Duplicate;
+    window.form.reset();
+    controller.handleKey(Key::Connect);
+    require(store->load().size() == 2);
+    check(store->load()[1].name == "Web (2)");
+    check(window.calls.back() == "connections 2 1");
+
+    // The password stays while a connection still uses it.
+    window.action = ConnectionAction::Delete;
+    window.connection = 0;
+    controller.handleKey(Key::Connect);
+    require(store->load().size() == 1);
+    check(store->load()[0].name == "Web (2)");
+    check(store->password("sftp://you@host").hasValue());
+    window.action = ConnectionAction::Delete;
+    controller.handleKey(Key::Connect);
+    check(store->load().empty());
+    check(!store->password("sftp://you@host").hasValue());
+  }
+}

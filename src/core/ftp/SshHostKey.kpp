@@ -1,0 +1,132 @@
+requires config::platform == Platform::Linux;
+
+extern "C" import "curl/curl.h";
+extern "C" import "glib.h";
+
+// An SFTP server's host key, checked against ~/.ssh/known_hosts as ssh does. A key that differs from the known
+// one is refused; one of an unknown host too, unless the user accepted its fingerprint: then it is added to
+// known_hosts, on a line of its own at the end (curl's own way writes the whole file anew).
+struct SshHostKey
+{
+  std::String host;
+  u16 port = 22;
+  std::String accepted;    // the fingerprint the user agreed to
+  std::String fingerprint; // the server's, once seen
+  bool unknown = false;
+  bool changed = false;
+
+  static std::filesystem::path directory()
+  {
+    const char* home = getenv("HOME");
+    return std::filesystem::path(home ? home : "/") / ".ssh";
+  }
+
+  static std::filesystem::path knownHosts() { return This::directory() / "known_hosts"; }
+
+  // The key a login without a password uses, as ssh's defaults; empty when there is none.
+  static std::String privateKey()
+  {
+    for (const char* name : {"id_ed25519", "id_ecdsa", "id_rsa"})
+    {
+      std::ErrorCode ignored;
+      std::filesystem::path file = This::directory() / name;
+      if (std::filesystem::exists(file, ignored))
+        return file.string();
+    }
+    return std::String();
+  }
+
+  static bool canLogInWithoutPassword()
+  {
+    const char* agent = getenv("SSH_AUTH_SOCK");
+    return (agent && agent[0] != 0) || !This::privateKey().empty();
+  }
+
+  // curl's question: whether to go on with the key the server showed.
+  bool check(const curl_khkey& key, bool match, bool missing)
+  {
+    this.unknown = missing;
+    this.changed = !match && !missing;
+    if (match)
+      return true;
+    // Raw, or base64 (curl built with libssh, as Debian's, gives that with its length, others with none). A raw key
+    // starts with the 4 byte length of its type's name, so with a zero, which base64 never has.
+    std::String blob;
+    if (key.len != 0 && key.key[0] == 0)
+      blob = std::String(std::StringView(key.key, key.len));
+    else
+    {
+      gsize size = 0;
+      guchar* raw = g_base64_decode(key.key, &size);
+      blob = std::String(std::StringView((const char*)raw, size));
+      g_free(raw);
+    }
+    this.fingerprint = This::fingerprintOf(blob);
+    if (!missing || this.accepted.empty() || this.accepted != this.fingerprint)
+      return false;
+    this.remember(blob);
+    return true;
+  }
+
+  // "SHA256:..." as ssh prints it: base64 without its padding.
+  static std::String fingerprintOf(const std::String& blob)
+  {
+    guint8 digest[32];
+    gsize size = 32;
+    GChecksum* checksum = g_checksum_new(G_CHECKSUM_SHA256);
+    g_checksum_update(checksum, (const guchar*)blob.data(), i64(blob.size()));
+    g_checksum_get_digest(checksum, &digest[0], &size);
+    g_checksum_free(checksum);
+    std::String text = This::base64(std::StringView((const char*)&digest[0], size));
+    while (!text.empty() && text.back() == '=')
+      text.pop_back();
+    return "SHA256:" + text;
+  }
+
+  static std::String base64(std::StringView bytes)
+  {
+    gchar* encoded = g_base64_encode((const guchar*)bytes.data(), bytes.size());
+    std::String text(encoded);
+    g_free(encoded);
+    return text;
+  }
+
+  // "host type key", or "[host]:port type key". The key's own bytes start with its type, after a 4 byte length.
+  void remember(const std::String& blob)
+  {
+    if (blob.size() < 4)
+      return;
+    usize length = 0;
+    for (usize i = 0; i < 4; ++i)
+      length = length * 256 + usize(u8(blob[i]));
+    if (length > blob.size() - 4)
+      return;
+    std::ErrorCode ignored;
+    if (std::filesystem::create_directories(This::directory(), ignored))
+      std::filesystem::permissions(This::directory(), std::filesystem::perms::owner_all, ignored);
+    std::String file = This::knownHosts().string();
+    FILE* stream = fopen(file.c_str(), "a+b");
+    if (!stream)
+      return;
+    // A last line without its end would swallow this one.
+    char last = '\n';
+    if (fseek(stream, -1, SEEK_END) == 0)
+      last = char(fgetc(stream));
+    std::String line = last == '\n' ? "" : "\n";
+    if (this.port == 22)
+      line << this.host;
+    else
+      line << "[" << this.host << "]:" << std::toString(this.port);
+    line << " " << blob.substr(4, length) << " " << This::base64(blob) << "\n";
+    fseek(stream, 0, SEEK_END);
+    fwrite(line.data(), 1, line.size(), stream);
+    fclose(stream);
+  }
+};
+
+extern "C" i32 sshHostKeySeen(CURL*, const curl_khkey*, const curl_khkey* found, curl_khmatch match, void* data)
+{
+  SshHostKey& key = *(SshHostKey*)data;
+  bool accepted = key.check(*found, match == CURLKHMATCH_OK, match == CURLKHMATCH_MISSING);
+  return i32(accepted ? CURLKHSTAT_FINE : CURLKHSTAT_REJECT);
+}

@@ -1,0 +1,7 @@
+// A server in Ctrl+F's list. Its password is never here: the keyring has it (ConnectionStore).
+struct Connection
+{
+  std::String name;
+  FtpAddress address;
+  bool savePassword = true; // the password is kept in the keyring once it logged in
+};

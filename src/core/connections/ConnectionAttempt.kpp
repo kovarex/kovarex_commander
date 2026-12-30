@@ -1,0 +1,10 @@
+// One connecting to a server, through the questions it may need: a password, an unknown host key.
+struct ConnectionAttempt
+{
+  FtpAddress address;
+  bool useKeyring = false;    // a saved password is looked for
+  bool savePassword = false;  // a typed password that logs in is saved
+  bool asked = false;         // the user typed the password (or left it empty): not asked again
+  FtpFailure failure;
+  std::SharedPtr<FileSystem> server; // once connected
+};

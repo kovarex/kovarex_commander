@@ -56,12 +56,12 @@ suite FtpAddresses
     std::Optional<FtpAddress> full = FtpAddress::parse(" ftp://me:se:cret@nas.local:2121/pub/go/ ");
     require(full.hasValue());
     check(full->user == "me" && full->password == "se:cret" && full->host == "nas.local" && full->port == 2121);
-    check(full->path == "pub/go" && !full->secure);
+    check(full->path == "pub/go" && full->protocol == FtpProtocol::Ftp);
     check(full->server() == "ftp://me@nas.local:2121");
     std::Optional<FtpAddress> bare = FtpAddress::parse("ftp.example.org");
     require(bare.hasValue());
     check(bare->user.empty() && bare->port == 21 && bare->path.empty() && bare->server() == "ftp://ftp.example.org");
-    check(FtpAddress::parse("ftps://a@b")->secure);
+    check(FtpAddress::parse("ftps://a@b")->protocol == FtpProtocol::Ftps);
     check(!FtpAddress::parse("host:99999").hasValue());
     check(!FtpAddress::parse("").hasValue());
   }

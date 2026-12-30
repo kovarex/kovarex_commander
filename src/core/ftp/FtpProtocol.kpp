@@ -1,0 +1,8 @@
+// How a server is talked to: plain FTP, FTP with TLS (explicit FTPS), or SFTP, which is SSH and no FTP at all.
+enum class FtpProtocol : u8
+{
+  { Ftp, Ftps, Sftp }
+
+  const char* prefix() const { return this == Sftp ? "sftp://" : this == Ftps ? "ftps://" : "ftp://"; }
+  u16 defaultPort() const { return this == Sftp ? u16(22) : u16(21); }
+};

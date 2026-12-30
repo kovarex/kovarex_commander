@@ -3,7 +3,13 @@
 class CommanderController
 {
 public:
-  CommanderController(Commander& commander, CommanderWindow& window) : commander(commander), window(window) {}
+  // connections: Ctrl+F's; the default forgets them with the program.
+  CommanderController(Commander& commander, CommanderWindow& window,
+                      std::SharedPtr<ConnectionStore> connections = std::makeShared<ConnectionStore>(std::filesystem::path()))
+    : commander(commander)
+    , window(window)
+    , connections(std::move(connections))
+  {}
 
   // Returns false for a key the commander leaves to the window.
   bool handleKey(Key key)
@@ -363,48 +369,220 @@ private:
     return std::SharedPtr<FileSystem>();
   }
 
-  // Ctrl+F: an FTP server's address (and its password, never kept on disk), then the active panel on it.
+  // Ctrl+F: the saved connections, as Total Commander's list; what is done to them opens the list again.
   void connect()
   {
-    this.window.askText("Connect to FTP server ([ftp:// or ftps://][user@]host[:port][/path]):", this.lastServer,
-                        [&this](std::String text)
+    const std::Vector<Connection>& list = this.connections->load();
+    usize current = 0;
+    for (usize i = 0; i < list.size(); ++i)
+      if (list[i].name == this.lastConnection)
+        current = i;
+    this.window.chooseConnection(list, current, [&this](ConnectionAction action, usize index)
     {
-      std::Optional<FtpAddress> parsed = FtpAddress::parse(text);
-      if (!parsed)
-        return this.window.showMessage(std::toString("Not an FTP address: ", text));
-      FtpAddress address = *parsed;
-      this.lastServer = address.server();
-      if (!address.path.empty())
-        this.lastServer << "/" << address.path;
-      if (address.user.empty() || address.user == "anonymous" || !address.password.empty())
-        return this.connectTo(address);
-      this.window.askSecret(std::toString("Password for ", address.server(), ":"), [&this, address](std::String password)
+      std::Vector<Connection> list = this.connections->load();
+      if (action == ConnectionAction::New)
       {
-        FtpAddress withPassword = address;
-        withPassword.password = password;
-        this.connectTo(withPassword);
+        Connection fresh;
+        fresh.address.protocol = FtpProtocol::Sftp;
+        fresh.address.port = fresh.address.protocol.defaultPort();
+        return this.editConnection("New connection", fresh, std::Optional<std::String>());
+      }
+      if (action == ConnectionAction::NewUrl)
+        return this.connectToUrl();
+      if (index >= list.size())
+        return;
+      Connection connection = list[index];
+      this.lastConnection = connection.name;
+      switch (action)
+      {
+        case ConnectionAction::Connect:
+          std::SharedPtr<ConnectionAttempt> attempt = std::makeShared<ConnectionAttempt>();
+          attempt->address = connection.address;
+          attempt->useKeyring = connection.savePassword;
+          attempt->savePassword = connection.savePassword;
+          this.connectTo(attempt);
+        case ConnectionAction::Edit:
+          this.editConnection("Edit connection", connection, connection.name);
+        case ConnectionAction::Duplicate:
+          connection.name = This::freeName(list, connection.name);
+          this.editConnection("New connection", connection, std::Optional<std::String>());
+        case ConnectionAction::Delete:
+          this.deleteConnection(connection);
+        default:
+          return;
+      }
+    });
+  }
+
+  // replaces: the name of the connection edited; none for a new one.
+  void editConnection(std::StringView title, const Connection& initial, std::Optional<std::String> replaces)
+  {
+    this.window.editConnection(title, initial, [&this, replaces](Connection edited)
+    {
+      std::String password = edited.address.password;
+      edited.address.password.clear();
+      std::Vector<Connection> list = this.connections->load();
+      std::Optional<usize> at;
+      for (usize i = 0; i < list.size(); ++i)
+        if (replaces && list[i].name == *replaces)
+          at = i;
+      std::Vector<Connection> others = list;
+      if (at)
+        others.erase(others.begin() + i64(*at));
+      if (edited.name.empty())
+        edited.name = edited.address.host;
+      edited.name = This::freeName(others, edited.name);
+      std::String old = at ? list[*at].address.server() : std::String();
+      if (at)
+        list[*at] = edited;
+      else
+        list.push_back(edited);
+      std::String error = this.connections->save(list);
+      if (!error.empty())
+        return this.window.showMessage(error);
+      this.lastConnection = edited.name;
+      // The keyring follows: a password typed is saved, one no connection keeps any more is forgotten.
+      std::String server = edited.address.server();
+      std::SharedPtr<ConnectionStore> store = this.connections;
+      std::SharedPtr<std::String> failure = std::makeShared<std::String>();
+      bool forgetOld = !old.empty() && !This::keepsPassword(list, old);
+      bool save = edited.savePassword && !password.empty();
+      this.window.runInBackground([store, server, old, password, save, forgetOld, failure]()
+      {
+        if (save)
+          *failure = store->savePassword(server, password);
+        if (forgetOld)
+          store->forgetPassword(old);
+      }, [&this, failure]()
+      {
+        if (!failure->empty())
+          this.window.showMessage(*failure);
+        this.connect();
       });
     });
   }
 
-  // Logging in and the first listing take a round trip or more: on a worker thread.
-  void connectTo(FtpAddress address)
+  void deleteConnection(const Connection& connection)
+  {
+    std::Vector<std::String> choices{"Delete"};
+    this.window.askChoice(std::toString("Delete the connection ", connection.name, "?"), choices, [&this, connection](usize)
+    {
+      std::Vector<Connection> list = this.connections->load();
+      for (usize i = 0; i < list.size(); ++i)
+        if (list[i].name == connection.name)
+        {
+          list.erase(list.begin() + i64(i));
+          break;
+        }
+      std::String error = this.connections->save(list);
+      if (!error.empty())
+        return this.window.showMessage(error);
+      std::String server = connection.address.server();
+      std::SharedPtr<ConnectionStore> store = this.connections;
+      bool forget = !This::keepsPassword(list, server);
+      this.window.runInBackground([store, server, forget]()
+      {
+        if (forget)
+          store->forgetPassword(server);
+      }, [&this]() { this.connect(); });
+    });
+  }
+
+  static bool keepsPassword(const std::Vector<Connection>& list, const std::String& server)
+  {
+    for (const Connection& connection : list)
+      if (connection.savePassword && connection.address.server() == server)
+        return true;
+    return false;
+  }
+
+  // The name, or "name (2)", "name (3)" where the list has it already.
+  static std::String freeName(const std::Vector<Connection>& list, const std::String& name)
+  {
+    std::String candidate = name;
+    for (usize number = 2;; ++number)
+    {
+      bool taken = false;
+      for (const Connection& connection : list)
+        taken = taken || connection.name == candidate;
+      if (!taken)
+        return candidate;
+      candidate = std::toString(name, " (", number, ")");
+    }
+  }
+
+  // An address typed once, not kept in the list.
+  void connectToUrl()
+  {
+    this.window.askText("Connect to ([ftp://, ftps:// or sftp://][user@]host[:port][/path]):", this.lastServer,
+                        [&this](std::String text)
+    {
+      std::Optional<FtpAddress> parsed = FtpAddress::parse(text);
+      if (!parsed)
+        return this.window.showMessage(std::toString("Not an FTP or SFTP address: ", text));
+      this.lastServer = parsed->server();
+      if (!parsed->path.empty())
+        this.lastServer << "/" << parsed->path;
+      std::SharedPtr<ConnectionAttempt> attempt = std::makeShared<ConnectionAttempt>();
+      attempt->address = *parsed;
+      this.connectTo(attempt);
+    });
+  }
+
+  // The keyring, logging in and the first listing take a round trip or more: on a worker thread. What the server
+  // turns out to need (a password, an unknown host key accepted) is asked, then it is tried again.
+  void connectTo(std::SharedPtr<ConnectionAttempt> attempt)
   {
     Side side = this.commander.activeSide();
-    this.window.showMessage(std::toString("Connecting to ", address.server(), "..."));
-    std::SharedPtr<std::SharedPtr<FileSystem>> server = std::makeShared<std::SharedPtr<FileSystem>>();
-    std::SharedPtr<std::String> error = std::makeShared<std::String>();
-    this.window.runInBackground([address, server, error]() { *server = openFtp(address, *error); },
-                                [&this, side, address, server, error]()
+    this.window.showMessage(std::toString("Connecting to ", attempt->address.server(), "..."));
+    std::SharedPtr<ConnectionStore> store = this.connections;
+    this.window.runInBackground([attempt, store]()
     {
-      if (!*server)
-        return this.window.showMessage(*error);
+      FtpAddress& address = attempt->address;
+      attempt->failure = FtpFailure();
+      if (attempt->useKeyring && !attempt->asked && address.password.empty() && !address.isAnonymous())
+        address.password = store->password(address.server()).valueOr(std::String());
+      attempt->server = openFtp(address, attempt->failure);
+      if (attempt->server && attempt->savePassword && attempt->asked && !address.password.empty())
+        attempt->failure.text = store->savePassword(address.server(), address.password);
+    }, [&this, side, attempt]() { this.connected(side, attempt); });
+  }
+
+  void connected(Side side, std::SharedPtr<ConnectionAttempt> attempt)
+  {
+    std::String server = attempt->address.server();
+    const FtpFailure& failure = attempt->failure;
+    if (attempt->server)
+    {
       Panel& panel = this.commander.panel(side);
-      if (!panel.mount(*server, std::filesystem::path(address.path)))
+      if (!panel.mount(attempt->server, attempt->server->start()))
         return this.window.showMessage(panel.error());
       this.window.showPanel(side);
-      this.window.showMessage(std::toString("Connected to ", address.server()));
-    });
+      return this.window.showMessage(failure.text.empty() ? std::toString("Connected to ", server) : failure.text);
+    }
+    if (!failure.unknownKey.empty() && failure.unknownKey != attempt->address.acceptedKey)
+    {
+      std::String key = failure.unknownKey;
+      std::Vector<std::String> choices{"Connect"};
+      return this.window.askChoice(std::toString("The server ", attempt->address.host, " is not known yet. Its host key is ", key,
+                                                 ". Connect and remember it?"), choices, [&this, attempt, key](usize)
+      {
+        attempt->address.acceptedKey = key;
+        this.connectTo(attempt);
+      });
+    }
+    if (failure.denied && !attempt->asked && !attempt->address.isAnonymous())
+    {
+      // A password tried already (the address's or the keyring's) was refused: say so.
+      std::String title = std::toString(attempt->address.password.empty() ? "" : "Login refused. ", "Password for ", server, ":");
+      return this.window.askSecret(title, [&this, attempt](std::String password)
+      {
+        attempt->asked = true;
+        attempt->address.password = password;
+        this.connectTo(attempt);
+      });
+    }
+    this.window.showMessage(std::toString(server, ": ", failure.text));
   }
 
   // Alt+F1, Alt+F2: the panel goes to the drive picked, and gets the focus. The drive the other panel is on
@@ -660,7 +838,9 @@ private:
   std::Deque<std::SharedPtr<FileJob>> queued; // F2 Queue's jobs not started yet
   bool queueRunning = false;                  // one of them runs
   PanelRefresh refreshes[2];                  // by Side
-  std::String lastServer;  // Ctrl+F's last address, without its password
+  std::SharedPtr<ConnectionStore> connections;
+  std::String lastConnection; // the name of the connection Ctrl+F's list last used
+  std::String lastServer;  // New URL's last address, without its password
   std::String search;      // the quick search's text; empty when none is open
 };
 

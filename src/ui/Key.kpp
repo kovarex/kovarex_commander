@@ -33,7 +33,7 @@ enum class Key : u8
   Forward,         // Alt+Right
   Parent,          // Ctrl+PageUp
   Root,            // Ctrl+backslash
-  Connect,         // Ctrl+F: an FTP server
+  Connect,         // Ctrl+F: the list of FTP and SFTP servers
   Disconnect,      // Ctrl+Shift+F
   NextMatch,       // Ctrl+Down: during a quick search
   PreviousMatch,   // Ctrl+Up

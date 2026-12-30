@@ -21,6 +21,7 @@ suite Ftp
     Panel& panel = commander.panel(Side::Left);
 
     window.answer = std::toString(url, "/pub");
+    window.action = ConnectionAction::NewUrl;
     controller.handleKey(Key::Connect);
     require(!panel.isLocal(), window.calls.back());
     check(panel.title().ends_with("/pub"));
@@ -54,7 +55,7 @@ suite Ftp
     controller.handleKey(Key::NewFolder);
     check(std::filesystem::is_directory(served / "pub" / "made"));
     controller.handleKey(Key::Delete);
-    check(window.calls.back().ends_with("renaming and deleting on FTP servers come later"));
+    check(window.calls.back().ends_with("renaming and deleting on servers come later"));
 
     controller.handleKey(Key::Backspace);
     check(TemporaryTree::names(panel).front() != ".."); // the login directory: no way out by ".."
@@ -81,10 +82,103 @@ suite Ftp
     without.password.clear();
     window.answer = without.server();
     window.secret = "wrong";
+    window.action = ConnectionAction::NewUrl;
     controller.handleKey(Key::Connect);
-    check(window.calls[1] == std::toString("secret Password for ", without.server(), ":"));
+    check(std::find(window.calls.begin(), window.calls.end(),
+                    std::toString("secret Password for ", without.server(), ":")) != window.calls.end());
     check(commander.panel(Side::Left).isLocal());
     check(window.calls.back().find("530") != std::String::npos || window.calls.back().find("Login") != std::String::npos ||
           window.calls.back().find("login") != std::String::npos, window.calls.back());
+  }
+}
+
+// The same for SFTP, against KOVAREX_COMMANDER_SFTP_TEST: "sftp://user@host:port|/a/directory/of/its", with a pub
+// directory as above in it, at a server that takes this user's key (or "sftp://user:password@..."). HOME is the
+// test's own .ssh: tests/sftp-server.sh starts such a server and runs the tests.
+suite Sftp
+{
+  test BrowsesCopiesBothWaysAndRemembersTheHostKey : TemporaryTree
+  {
+    const char* setting = getenv("KOVAREX_COMMANDER_SFTP_TEST");
+    if (!setting)
+      return;
+    std::StringView text(setting);
+    usize bar = text.find('|');
+    require(bar != std::StringView::npos);
+    std::String url(text.substr(0, bar));
+    std::filesystem::path served(std::String(text.substr(bar + 1)));
+    Commander commander(this.root / "Beta", this.root);
+    RecordingWindow window;
+    CommanderController controller(commander, window);
+    Panel& panel = commander.panel(Side::Left);
+
+    window.answer = std::toString(url, served.string(), "/pub");
+    window.action = ConnectionAction::NewUrl;
+    std::filesystem::remove(SshHostKey::knownHosts());
+    controller.handleKey(Key::Connect);
+    require(!panel.isLocal(), window.calls.back());
+    bool asked = false;
+    for (const std::String& call : window.calls)
+      asked = asked || call.find("Its host key is SHA256:") != std::String::npos;
+    check(asked);
+    check(TemporaryTree::names(panel) == std::Vector<std::String>{"..", "deep", "a.txt"});
+    check(panel.getEntries()[2].size == 6);
+
+    window.answer.clear();
+    panel.moveCursorTo("deep");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::file_size(this.root / "deep" / "b.txt") == 5);
+
+    controller.handleKey(Key::Tab);
+    commander.panel(Side::Right).moveCursorTo("zeta.txt");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::file_size(served / "pub" / "zeta.txt") == 7);
+    commander.panel(Side::Right).moveCursorTo("alpha");
+    controller.handleKey(Key::Copy);
+    check(std::filesystem::file_size(served / "pub" / "alpha" / "inner.txt") == 1);
+
+    controller.handleKey(Key::Tab);
+    window.answer = "a \"new\" one";
+    controller.handleKey(Key::NewFolder);
+    check(std::filesystem::is_directory(served / "pub" / "a \"new\" one"), window.calls.back());
+
+    // Up past the directory it started in: the whole server.
+    controller.handleKey(Key::Backspace);
+    check(panel.title().ends_with(served.string()), panel.title());
+    controller.handleKey(Key::Disconnect);
+    check(panel.isLocal());
+
+    // The key is known now: not asked again. Without a directory it starts in the login directory.
+    window.calls.clear();
+    window.answer = url;
+    window.action = ConnectionAction::NewUrl;
+    controller.handleKey(Key::Connect);
+    require(!panel.isLocal(), window.calls.back());
+    for (const std::String& call : window.calls)
+      check(!call.starts_with("choose "), call);
+    check(TemporaryTree::names(panel).front() == "..");
+    controller.handleKey(Key::Disconnect);
+
+    // Another key in known_hosts for this host: refused, and nothing offered.
+    std::Optional<FtpAddress> address = FtpAddress::parse(url);
+    std::String known = SshHostKey::knownHosts().string();
+    std::String line;
+    {
+      std::InFileStream in(known);
+      std::getline(in, line);
+    }
+    usize at = line.size() - 6;
+    line[at] = line[at] == 'A' ? 'B' : 'A';
+    TemporaryTree::write(SshHostKey::knownHosts(), line + "\n");
+    window.calls.clear();
+    window.answer = url;
+    window.action = ConnectionAction::NewUrl;
+    controller.handleKey(Key::Connect);
+    check(panel.isLocal());
+    check(window.calls.back().find("is not the one in ~/.ssh/known_hosts") != std::String::npos, window.calls.back());
+
+    std::filesystem::remove(served / "pub" / "zeta.txt");
+    std::filesystem::remove_all(served / "pub" / "alpha");
+    std::filesystem::remove_all(served / "pub" / "a \"new\" one");
   }
 }

@@ -1,0 +1,10 @@
+// What Ctrl+F's list of connections was closed with.
+enum class ConnectionAction : u8
+{
+  Connect,
+  New,    // a connection made in the form
+  NewUrl, // an address typed, connected to without being kept
+  Edit,
+  Duplicate,
+  Delete
+};

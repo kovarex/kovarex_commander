@@ -2,13 +2,19 @@ requires config::platform == Platform::Linux;
 
 extern "C" import "curl/curl.h";
 
-// The FTP client, libcurl's: a session is one control connection (an easy handle, which keeps it open
+// The FTP and SFTP client, libcurl's: a session is one control connection (an easy handle, which keeps it open
 // between requests). The panel's listings use one session on the UI thread; a job opens a session of its
 // own on its worker thread, so a copy never waits for the panel nor the panel for a copy.
 class FtpSession
 {
 public:
-  FtpSession(const FtpAddress& address) : address(address) { this.handle = curl_easy_init(); }
+  FtpSession(const FtpAddress& address) : address(address), machine(address.protocol != FtpProtocol::Sftp)
+  {
+    this.handle = curl_easy_init();
+    this.hostKey.host = address.host;
+    this.hostKey.port = address.port;
+    this.hostKey.accepted = address.acceptedKey;
+  }
   ~FtpSession() { curl_easy_cleanup(this.handle); }
 
   // A directory's entries: MLSD, or LIST where the server has no MLSD. An error's text, empty when listed.
@@ -82,23 +88,47 @@ public:
       throw std::RuntimeError(std::toString(local.filename().string(), ": ", this.errorOf(code)));
   }
 
+  // Logs in without listing anything and asks for the login directory's path on the server: an error's text.
+  std::String login()
+  {
+    if (!this.entryPath.empty())
+      return std::String();
+    // SFTP's paths are the server's own: "~" is the login directory.
+    this.reset(this.url(std::filesystem::path(this.isSftp() ? "~" : ""), true));
+    curl_easy_setopt(this.handle, CURLOPT_NOBODY, i64(1));
+    CURLcode code = curl_easy_perform(this.handle);
+    if (code != CURLE_OK)
+      return this.errorOf(code);
+    char* path = nullptr;
+    curl_easy_getinfo(this.handle, CURLINFO_FTP_ENTRY_PATH, &path);
+    this.entryPath = path ? std::String(path) : std::String("/");
+    return std::String();
+  }
+
+  const std::String& loginDirectory() const { return this.entryPath; }
+
+  // What an error of the last request asks of the user.
+  void explain(FtpFailure& failure) const
+  {
+    failure.denied = this.lastCode == CURLE_LOGIN_DENIED;
+    if (this.hostKey.unknown && this.lastCode == CURLE_PEER_FAILED_VERIFICATION)
+      failure.unknownKey = this.hostKey.fingerprint;
+  }
+
   // MKD, by its full path: curl sends quoted commands before it changes directory, from wherever the
   // connection's last request left it. The login directory's path is the server's answer to PWD on login.
   std::String makeDirectory(const std::filesystem::path& inside)
   {
-    if (this.entryPath.empty())
+    if (!this.isSftp())
     {
-      this.reset(this.url(std::filesystem::path(), true));
-      curl_easy_setopt(this.handle, CURLOPT_NOBODY, i64(1));
-      CURLcode code = curl_easy_perform(this.handle);
-      if (code != CURLE_OK)
-        return this.errorOf(code);
-      char* path = nullptr;
-      curl_easy_getinfo(this.handle, CURLINFO_FTP_ENTRY_PATH, &path);
-      this.entryPath = path ? std::String(path) : std::String("/");
+      std::String error = this.login();
+      if (!error.empty())
+        return error;
     }
     std::String command = std::toString("MKD ", this.entryPath, this.entryPath.ends_with('/') ? "" : "/",
                                         inside.generic_string());
+    if (this.isSftp())
+      command = std::toString("mkdir ", This::quoted("/" + inside.generic_string()));
     curl_slist* commands = curl_slist_append(nullptr, command.c_str());
     this.reset(this.url(std::filesystem::path(), true));
     curl_easy_setopt(this.handle, CURLOPT_NOBODY, i64(1));
@@ -110,6 +140,22 @@ public:
   }
 
 private:
+  bool isSftp() const { return this.address.protocol == FtpProtocol::Sftp; }
+
+  // A path in an SFTP command, as curl reads it: in quotes, with '"' and '\\' escaped.
+  static std::String quoted(const std::String& path)
+  {
+    std::String text = "\"";
+    for (char c : path)
+    {
+      if (c == '"' || c == '\\')
+        text.push_back('\\');
+      text.push_back(c);
+    }
+    text.push_back('"');
+    return text;
+  }
+
   // The options every request has; the password is only ever in memory.
   void reset(const std::String& url)
   {
@@ -120,17 +166,42 @@ private:
     curl_easy_setopt(this.handle, CURLOPT_NOSIGNAL, i64(1));
     curl_easy_setopt(this.handle, CURLOPT_CONNECTTIMEOUT, i64(15));
     curl_easy_setopt(this.handle, CURLOPT_SERVER_RESPONSE_TIMEOUT, i64(60));
-    std::String user = this.address.user.empty() ? std::String("anonymous") : this.address.user;
+    std::String user = this.address.user;
+    if (user.empty())
+    {
+      const char* mine = this.isSftp() ? getenv("USER") : nullptr;
+      user = mine ? mine : "anonymous";
+    }
     curl_easy_setopt(this.handle, CURLOPT_USERNAME, user.c_str());
     curl_easy_setopt(this.handle, CURLOPT_PASSWORD, this.address.password.c_str());
-    if (this.address.secure)
+    if (this.address.protocol == FtpProtocol::Ftps)
       curl_easy_setopt(this.handle, CURLOPT_USE_SSL, i64(CURLUSESSL_ALL));
+    if (this.isSftp())
+      this.resetSsh();
+  }
+
+  // The host key is checked against known_hosts; the login is by password when there is one, else by the agent's
+  // keys or the user's own key.
+  void resetSsh()
+  {
+    this.hostKey.unknown = false;
+    this.hostKey.changed = false;
+    std::String knownHosts = SshHostKey::knownHosts().string();
+    curl_easy_setopt(this.handle, CURLOPT_SSH_KNOWNHOSTS, knownHosts.c_str());
+    curl_easy_setopt(this.handle, CURLOPT_SSH_KEYFUNCTION, sshHostKeySeen);
+    curl_easy_setopt(this.handle, CURLOPT_SSH_KEYDATA, &this.hostKey);
+    bool password = !this.address.password.empty();
+    curl_easy_setopt(this.handle, CURLOPT_SSH_AUTH_TYPES,
+                     i64(password ? CURLSSH_AUTH_PASSWORD | CURLSSH_AUTH_KEYBOARD : CURLSSH_AUTH_PUBLICKEY | CURLSSH_AUTH_AGENT));
+    std::String key = SshHostKey::privateKey();
+    if (!password && !key.empty())
+      curl_easy_setopt(this.handle, CURLOPT_SSH_PRIVATE_KEYFILE, key.c_str());
   }
 
   // ftp://host:port/a/b/ for the directory a/b inside, every part escaped; a trailing '/' for a directory.
   std::String url(const std::filesystem::path& inside, bool directory)
   {
-    std::String text = std::toString("ftp://", this.address.host.find(':') != std::String::npos ? "[" : "", this.address.host,
+    std::String text = std::toString(this.isSftp() ? "sftp://" : "ftp://", this.address.host.find(':') != std::String::npos ? "[" : "", this.address.host,
                                      this.address.host.find(':') != std::String::npos ? "]" : "", ":", this.address.port);
     for (const std::filesystem::path& part : inside)
     {
@@ -150,6 +221,10 @@ private:
 
   std::String errorOf(CURLcode code)
   {
+    this.lastCode = code;
+    if (this.hostKey.changed)
+      return std::toString("the host key of ", this.address.host, " is not the one in ~/.ssh/known_hosts (now ",
+                           this.hostKey.fingerprint, "): not connected");
     if (this.errorText[0] != 0)
       return std::String(&this.errorText[0]);
     return std::String(curl_easy_strerror(code));
@@ -165,7 +240,9 @@ private:
 
   FtpAddress address;
   CURL* handle = nullptr;
-  bool machine = true; // MLSD, until the server says it has none
+  SshHostKey hostKey;
+  CURLcode lastCode = CURLE_OK;
+  bool machine = true; // MLSD, until the server says it has none; never SFTP's, whose listing is as LIST's
   std::String entryPath; // the login directory's path on the server, once asked
   char errorText[256];  // CURL_ERROR_SIZE
 };
@@ -204,18 +281,22 @@ extern "C" usize ftpRead(char* data, usize size, usize count, void* transfer)
   return read;
 }
 
-// An FTP server as a panel's place. Listings are kept until a reload (Ctrl+R, the end of a job), so going
+// An FTP or SFTP server as a panel's place: FTP's from the login directory down, SFTP's from the server's root,
+// as there the login directory is often not where the files are. Listings are kept until a reload (Ctrl+R, the end of a job), so going
 // back up or asking what a target is costs no round trip.
 class FtpFileSystem : public FileSystem
 {
 public:
   FtpFileSystem(FtpAddress address)
     : address(address)
-    , place(std::filesystem::path("/") / std::toString("ftp:", address.server().substr(address.secure ? 7 : 6)))
+    , place(std::filesystem::path("/") /
+            std::toString(address.protocol == FtpProtocol::Sftp ? "sftp:" : "ftp:",
+                          address.server().substr(std::StringView(address.protocol.prefix()).size())))
     , session(address)
   {}
 
   virtual const std::filesystem::path& root() const override { return this.place; }
+  virtual std::filesystem::path start() const override { return this.first; }
 
   virtual std::String list(const std::filesystem::path& inside, std::Vector<FileEntry>& entries) override
   {
@@ -287,18 +368,38 @@ public:
 
   virtual std::String unsupported() const override
   {
-    return std::toString(this.address.server(), ": renaming and deleting on FTP servers come later");
+    return std::toString(this.address.server(), ": renaming and deleting on servers come later");
   }
 
   virtual bool leadsOut() const override { return false; }
   virtual bool writable() const override { return true; }
   virtual void refresh() override { this.listings.clear(); }
 
-  // Logs in and lists the login directory: an error's text, empty when connected.
-  std::String connect()
+  // Logs in and lists the directory to start in; one that is not there is the login directory instead. An
+  // error's text, empty when connected.
+  std::String connect(FtpFailure& failure)
   {
-    std::Vector<FileEntry> entries;
-    return this.list(std::filesystem::path(), entries);
+    failure.text = this.session.login();
+    if (failure.text.empty())
+    {
+      std::filesystem::path home;
+      if (this.address.protocol == FtpProtocol::Sftp)
+        home = std::filesystem::path(this.session.loginDirectory()).relative_path();
+      std::filesystem::path wanted(this.address.path);
+      if (this.address.protocol == FtpProtocol::Sftp && (this.address.path == "~" || this.address.path.starts_with("~/")))
+        wanted = home / std::filesystem::path(this.address.path.substr(std::min(usize(2), this.address.path.size())));
+      this.first = this.address.path.empty() ? home : wanted;
+      std::Vector<FileEntry> entries;
+      failure.text = this.list(this.first, entries);
+      if (!failure.text.empty() && this.first != home)
+      {
+        this.first = home;
+        failure.text = this.list(this.first, entries);
+      }
+    }
+    if (!failure.text.empty())
+      this.session.explain(failure);
+    return failure.text;
   }
 
 private:
@@ -419,15 +520,23 @@ private:
 
   FtpAddress address;
   std::filesystem::path place;
+  std::filesystem::path first; // start()
   FtpSession session; // the panel's, on the UI thread
   std::HashMap<std::String, std::Vector<FileEntry>> listings;
 };
 
-std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, std::String& error)
+std::SharedPtr<FileSystem> openFtp(const FtpAddress& address, FtpFailure& failure)
 {
+  // No password: only SFTP can do without one, with a key.
+  if (address.password.empty() && !address.isAnonymous() &&
+      !(address.protocol == FtpProtocol::Sftp && SshHostKey::canLogInWithoutPassword()))
+  {
+    failure.text = std::toString(address.server(), ": a password is needed");
+    failure.denied = true;
+    return std::SharedPtr<FileSystem>();
+  }
   std::SharedPtr<FtpFileSystem> server = std::makeShared<FtpFileSystem>(address);
-  error = server->connect();
-  if (!error.empty())
+  if (!server->connect(failure).empty())
     return std::SharedPtr<FileSystem>();
   return server;
 }

@@ -1,0 +1,134 @@
+requires config::platform == Platform::Linux;
+
+// A connection's form (New connection, Edit): name, protocol, host, user, password and directory. A whole address
+// pasted into Host ("sftp://me@host/dir") fills in the rest. Enter accepts, Escape cancels. It deletes itself
+// when closed.
+class GtkConnectionForm
+{
+public:
+  GtkConnectionForm(GtkWindow* parent, std::StringView title, const Connection& initial, std::Function<void(Connection)> accept)
+    : accept(std::move(accept))
+  {
+    std::String titleText(title);
+    const FtpAddress& address = initial.address;
+    this.dialog = gtk_window_new();
+    gtk_window_set_transient_for((GtkWindow*)this.dialog, parent);
+    gtk_window_set_modal((GtkWindow*)this.dialog, 1);
+    gtk_window_set_title((GtkWindow*)this.dialog, titleText.c_str());
+    gtk_window_set_default_size((GtkWindow*)this.dialog, 520, -1);
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(box, "kc-dialog");
+    this.grid = gtk_grid_new();
+    gtk_grid_set_row_spacing((GtkGrid*)this.grid, 6);
+    gtk_grid_set_column_spacing((GtkGrid*)this.grid, 10);
+    this.name = this.addEntry("Session name:", initial.name, "the host, when left empty");
+    const char* protocols[4] = {"FTP", "FTPS (FTP with TLS)", "SFTP (SSH)", nullptr}; // in FtpProtocol's order
+    this.protocol = gtk_drop_down_new_from_strings(&protocols[0]);
+    gtk_drop_down_set_selected((GtkDropDown*)this.protocol, u32(address.protocol));
+    this.addRow("Protocol:", this.protocol);
+    std::String hostText = address.host;
+    if (address.port != address.protocol.defaultPort())
+      hostText << ":" << std::toString(address.port);
+    this.host = this.addEntry("Host name[:port]:", hostText, "");
+    this.user = this.addEntry("User name:", address.user, "");
+    this.password = this.addEntry("Password:", "", "empty: the saved one, or asked when connecting");
+    gtk_entry_set_visibility((GtkEntry*)this.password, 0);
+    gtk_entry_set_input_purpose((GtkEntry*)this.password, GTK_INPUT_PURPOSE_PASSWORD);
+    this.save = gtk_check_button_new_with_mnemonic("_Save the password in the system's keyring");
+    gtk_check_button_set_active((GtkCheckButton*)this.save, initial.savePassword ? 1 : 0);
+    this.addRow("", this.save);
+    std::String directoryText = address.path;
+    if (address.protocol == FtpProtocol::Sftp && !directoryText.empty() && directoryText[0] != '~')
+      directoryText = "/" + directoryText;
+    this.directory = this.addEntry("Remote directory:", directoryText, "the login directory, when left empty");
+    gtk_box_append((GtkBox*)box, this.grid);
+
+    this.problem = gtk_label_new(nullptr);
+    gtk_label_set_xalign((GtkLabel*)this.problem, 0);
+    gtk_widget_add_css_class(this.problem, "error");
+    gtk_box_append((GtkBox*)box, this.problem);
+
+    GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+    GtkWidget* cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget* ok = gtk_button_new_with_label("OK");
+    gtk_widget_add_css_class(ok, "suggested-action");
+    gtk_box_append((GtkBox*)buttons, cancel);
+    gtk_box_append((GtkBox*)buttons, ok);
+    gtk_box_append((GtkBox*)box, buttons);
+    gtk_window_set_child((GtkWindow*)this.dialog, box);
+    gtk_window_set_default_widget((GtkWindow*)this.dialog, ok);
+    gtkConnect(ok, "clicked", (GCallback)gtkConnectionFormAccept, &this);
+    gtkConnect(cancel, "clicked", (GCallback)gtkConnectionFormCancel, &this);
+    gtkConnect(this.dialog, "destroy", (GCallback)gtkConnectionFormDestroyed, &this);
+    GtkEventController* shortcuts = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_add_shortcut((GtkShortcutController*)shortcuts,
+                                         gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, (GdkModifierType)0),
+                                                          gtk_named_action_new("window.close")));
+    gtk_widget_add_controller(this.dialog, shortcuts);
+    gtk_window_present((GtkWindow*)this.dialog);
+    gtk_widget_grab_focus(this.name);
+  }
+
+  void accepted()
+  {
+    FtpProtocol protocol = FtpProtocol::values[usize(gtk_drop_down_get_selected((GtkDropDown*)this.protocol))];
+    std::Optional<FtpAddress> address =
+      FtpAddress::fromForm(protocol, This::textOf(this.host), This::textOf(this.user), This::textOf(this.directory));
+    if (!address)
+    {
+      gtk_label_set_text((GtkLabel*)this.problem, "Host name: a server's name or address is needed, with a port after ':' if any");
+      gtk_widget_grab_focus(this.host);
+      return;
+    }
+    Connection connection;
+    connection.name = This::textOf(this.name);
+    connection.address = *address;
+    std::String typed = This::textOf(this.password);
+    if (!typed.empty())
+      connection.address.password = typed;
+    connection.savePassword = gtk_check_button_get_active((GtkCheckButton*)this.save) != 0;
+    std::Function<void(Connection)> callback = this.accept;
+    gtk_window_destroy((GtkWindow*)this.dialog); // deletes this
+    callback(std::move(connection));
+  }
+
+  void cancelled() { gtk_window_destroy((GtkWindow*)this.dialog); }
+  void destroyed() { delete &this; }
+
+private:
+  GtkWidget* addEntry(const char* label, const std::String& text, const char* hint)
+  {
+    GtkWidget* entry = gtk_entry_new();
+    gtk_editable_set_text((GtkEditable*)entry, text.c_str());
+    gtk_entry_set_placeholder_text((GtkEntry*)entry, hint);
+    gtk_entry_set_activates_default((GtkEntry*)entry, 1);
+    this.addRow(label, entry);
+    return entry;
+  }
+
+  void addRow(const char* label, GtkWidget* widget)
+  {
+    GtkWidget* text = gtk_label_new(label);
+    gtk_label_set_xalign((GtkLabel*)text, 0);
+    gtk_widget_set_hexpand(widget, 1);
+    gtk_grid_attach((GtkGrid*)this.grid, text, 0, this.rows, 1, 1);
+    gtk_grid_attach((GtkGrid*)this.grid, widget, 1, this.rows, 1, 1);
+    ++this.rows;
+  }
+
+  static std::String textOf(GtkWidget* entry) { return std::String(gtk_editable_get_text((GtkEditable*)entry)); }
+
+  std::Function<void(Connection)> accept;
+  GtkWidget* dialog = nullptr;
+  GtkWidget* grid = nullptr;
+  GtkWidget* name = nullptr;
+  GtkWidget* protocol = nullptr;
+  GtkWidget* host = nullptr;
+  GtkWidget* user = nullptr;
+  GtkWidget* password = nullptr;
+  GtkWidget* save = nullptr;
+  GtkWidget* directory = nullptr;
+  GtkWidget* problem = nullptr;
+  i32 rows = 0;
+};
