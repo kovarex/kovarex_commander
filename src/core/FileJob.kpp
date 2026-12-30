@@ -79,10 +79,23 @@ public:
     return result;
   }
 
+  bool conflictIsDirectory(const std::filesystem::path& target) const
+  {
+    std::ErrorCode ignored;
+    return this.into ? this.into->isDirectory(target.lexically_relative(this.into->root()))
+                     : std::filesystem::is_directory(target, ignored);
+  }
+
   // The worker thread's: the whole job, then finished. trash moves one path to the trash and returns an
   // error's text, empty when it went.
   void run(const std::Function<std::String(const std::filesystem::path&)>& trash)
   {
+    std::SharedPtr<FileSystem> from = this.from ? this.from->forJob() : std::SharedPtr<FileSystem>();
+    std::SharedPtr<FileSystem> into = this.into ? this.into->forJob() : std::SharedPtr<FileSystem>();
+    if (!from)
+      from = this.from;
+    if (!into)
+      into = this.into;
     try
     {
       if (this.from && this.kind != JobKind::Copy)
@@ -94,10 +107,13 @@ public:
         for (const std::filesystem::path& source : this.sources)
         {
           u64 files = 0;
-          u64 size = this.from ? this.from->sizeOf(this.inside(source)) : This::measure(source, files);
+          u64 size = from ? from->sizeOf(this.inside(source)) : This::measure(source, files);
           this.totalBytes.store(this.totalBytes.load() + size);
           this.totalFiles.store(this.totalFiles.load() + files);
+          if (this.cancelRequested.load())
+            break;
         }
+      this.planned.store(true);
       for (const std::filesystem::path& source : this.sources)
       {
         this.waitWhilePaused();
@@ -108,18 +124,18 @@ public:
         switch (this.kind)
         {
           case JobKind::Copy:
-            if (this.from)
-              this.from->fetch(this.inside(source), this.targetOf(source), this);
-            else if (this.into)
-              this.into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
+            if (from)
+              from->fetch(this.inside(source), this.targetOf(source), this);
+            else if (into)
+              into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
             else
               this.copy(source, this.targetOf(source));
           case JobKind::Move:
-            if (this.into)
+            if (into)
             {
-              u64 skipped = this.skippedItems.load();
-              this.into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
-              if (!this.cancelRequested.load() && this.skippedItems.load() == skipped)
+              u64 skipped = this.skippedFiles.load();
+              into->store(source, this.targetOf(source).lexically_relative(this.into->root()), this);
+              if (!this.cancelRequested.load() && this.skippedFiles.load() == skipped)
                 std::filesystem::remove_all(source); // only what went whole
             }
             else
@@ -183,7 +199,8 @@ public:
   // The job runs in the background (its Background button, or F2 Queue): the user works on in the panels.
   std::Atomic<bool> background = false;
   std::Function<void()> movedToBackground; // the UI thread's, called when the Background button is pressed
-  std::Atomic<u64> skippedItems = 0; // files a server's store left as they were (the Skip policy)
+  std::Atomic<u64> skippedFiles = 0; // files left out because their targets exist; the totals go down by them
+  std::Atomic<bool> planned = false; // the bytes and files to go are counted
   const std::SharedPtr<FileSystem> from; // where the sources are when not local (only a copy out)
   const std::SharedPtr<FileSystem> into; // where the target is when not local
 
@@ -199,8 +216,12 @@ private:
     {
       if (exists && !std::filesystem::is_directory(to, ignored))
       {
-        if (this.policy == ConflictPolicy::Skip)
-          return this.addDone(This::sizeOf(from));
+        if (this.policy != ConflictPolicy::Overwrite)
+        {
+          u64 files = 0;
+          u64 bytes = This::measure(from, files);
+          return this.skip(bytes, files);
+        }
         std::filesystem::remove(to);
         exists = false;
       }
@@ -213,8 +234,8 @@ private:
     u64 size = std::filesystem::is_regular_file(status) ? std::filesystem::file_size(from) : 0;
     if (exists)
     {
-      if (this.policy == ConflictPolicy::Skip)
-        return this.addDone(size);
+      if (this.skips(size, to))
+        return this.skip(size);
       if (std::filesystem::is_directory(std::filesystem::symlink_status(to)))
         std::filesystem::remove_all(to);
       else
@@ -290,15 +311,16 @@ private:
     {
       std::filesystem::rename(from, to, error);
       if (!error)
+        this.beginFile(from.string(), to.string(), 0);
+      if (!error)
         return this.addDone(This::sizeOf(to));
     }
-    u64 before = this.doneBytes.load();
+    u64 skipped = this.skippedFiles.load();
     this.copy(from, to);
     if (this.cancelRequested.load())
       return;
-    if (this.policy == ConflictPolicy::Skip && this.doneBytes.load() == before + This::sizeOf(from) &&
-        std::filesystem::exists(from))
-      return; // skipped whole: the source stays
+    if (this.skippedFiles.load() != skipped)
+      return; // not all of it went: the source stays
     std::filesystem::remove_all(from);
   }
 
@@ -338,6 +360,32 @@ public:
   {
     this.doneBytes.store(this.doneBytes.load() + bytes);
     this.fileDoneBytes.store(this.fileDoneBytes.load() + bytes);
+    this.waitWhilePaused();
+  }
+
+  // Whether a file of this size leaves the target that is there as it is.
+  bool skips(u64 size, bool targetIsFile, u64 targetSize) const
+  {
+    if (this.policy == ConflictPolicy::SkipSameSize)
+      return !targetIsFile || targetSize == size; // never a directory replaced by a file
+    return this.policy == ConflictPolicy::Skip;
+  }
+
+  // The same for a local target.
+  bool skips(u64 size, const std::filesystem::path& target) const
+  {
+    std::ErrorCode ignored;
+    bool isDirectory = std::filesystem::is_directory(std::filesystem::symlink_status(target, ignored));
+    bool isFile = std::filesystem::is_regular_file(target, ignored);
+    return this.skips(size, !isDirectory, isFile ? std::filesystem::file_size(target, ignored) : 0);
+  }
+
+  // Files left out: no longer to go, so the bars, the speed and the time left are of what is really copied.
+  void skip(u64 bytes, u64 files = 1)
+  {
+    this.skippedFiles.store(this.skippedFiles.load() + files);
+    this.totalBytes.store(this.totalBytes.load() - std::min(bytes, this.totalBytes.load()));
+    this.totalFiles.store(this.totalFiles.load() - std::min(files, this.totalFiles.load()));
     this.waitWhilePaused();
   }
 

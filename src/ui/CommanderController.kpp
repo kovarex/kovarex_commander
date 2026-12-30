@@ -709,9 +709,15 @@ private:
       return queue ? this.enqueue(job) : this.run(job);
     std::String question = conflicts.size() == 1 ? std::toString(conflicts[0].filename().string(), " exists already.")
                                                  : std::toString(conflicts.size(), " targets exist already.");
-    this.window.askChoice(question, std::Vector<std::String>{"Overwrite", "Skip"}, [&this, job, queue](usize choice)
+    // One file is overwritten or not; for more (or a directory, with whatever is in it) the answer is for all.
+    bool one = conflicts.size() == 1 && !job->conflictIsDirectory(conflicts[0]);
+    std::Vector<std::String> choices{one ? "Overwrite" : "Overwrite all", one ? "Skip" : "Skip all"};
+    if (!one)
+      choices.push_back("Skip same size");
+    this.window.askChoice(question, choices, [&this, job, queue](usize choice)
     {
-      job->policy = choice == 0 ? ConflictPolicy::Overwrite : ConflictPolicy::Skip;
+      job->policy = choice == 0 ? ConflictPolicy::Overwrite :
+                    choice == 1 ? ConflictPolicy::Skip : ConflictPolicy::SkipSameSize;
       queue ? this.enqueue(job) : this.run(job);
     });
   }
@@ -794,6 +800,9 @@ private:
     if (!error.empty())
       return this.window.showMessage(error);
     const char* done[4] = {"copied", "moved", "moved to the trash", "deleted"};
+    if (u64 skipped = job.skippedFiles.load(); skipped > 0)
+      return this.window.showMessage(std::toString(done[usize(job.kind)], " ", job.filesStarted.load(), ", skipped ",
+                                                   skipped));
     this.window.showMessage(std::toString(done[usize(job.kind)], " ", job.doneItems.load(), " of ", job.sources.size()));
   }
 

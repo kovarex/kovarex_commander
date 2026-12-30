@@ -45,8 +45,9 @@ public:
       accept(this.secret);
   }
 
-  virtual void askChoice(std::StringView question, std::Vector<std::String>, std::Function<void(usize)> chosen) override
+  virtual void askChoice(std::StringView question, std::Vector<std::String> choices, std::Function<void(usize)> chosen) override
   {
+    this.choices = choices;
     this.calls.push_back(std::toString("choose ", question));
     if (!this.cancel)
       chosen(this.choice);
@@ -96,6 +97,7 @@ public:
   bool queue = false; // askTarget answers with F2 Queue
   std::String secret; // what askSecret answers
   usize choice = 0;
+  std::Vector<std::String> choices; // what askChoice last offered
   std::Optional<ConnectionAction> action; // chooseConnection's
   usize connection = 0;
   std::Optional<Connection> form; // what editConnection answers; the form as it was when unset
